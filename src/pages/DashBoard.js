@@ -35,7 +35,7 @@ const items = [
   ],
   [
     {name: "Pouch Stock", path: "Pouch"},
-    {name: "Dispatch Stock", path: "Dispatched"},
+    {name: "Pouch Match", path: "Pouch-Match"},
     {name: "Product List", path: "ProductData"},
     {name: "Packed List", path: "Left"},
     {name: "Filling List", path: "Filling-List"}

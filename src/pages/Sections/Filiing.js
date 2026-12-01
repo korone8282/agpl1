@@ -54,7 +54,7 @@ const Filiing = () => {
                 <span className="text-zinc-500 text-xs font-mono">• Pouch Packaging & Seal Inspection</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Filling Daily Log: <span className="text-primary">{date.date}-{date.month}-2026</span>
+                Filling Daily Log: <span className="text-primary">{date.date}-{date.month}-{date.year || 2026}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Production pouches produced, pouch/product wastage loss, and workforce cost per unit.

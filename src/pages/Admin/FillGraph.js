@@ -14,6 +14,7 @@ import PageTransition from '../PageTransition';
 
 const FillGraph = () => {
   const { userinfo } = useSelector((state) => state.auth);
+  const activeYear = useSelector((state) => state.data?.year) || 2026;
 
   const [month, setmonth] = useState(new Date().getMonth() + 1);
   const [loading, setLoading] = useState(1);
@@ -79,7 +80,7 @@ const FillGraph = () => {
     }
 
     getData();
-  }, [userinfo.token, month]);
+  }, [userinfo.token, month, activeYear]);
 
   return (
     <PageTransition>
@@ -95,7 +96,7 @@ const FillGraph = () => {
                 <span className="text-zinc-500 text-xs font-mono">• Filling & Retort Dynamics</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Filling Production Trend: <span className="text-primary">{months[month - 1].month}</span>
+                Filling Production Trend: <span className="text-primary">{months[month - 1].month} {activeYear}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Correlation between daily pouch production counts and dynamic labor unit cost.

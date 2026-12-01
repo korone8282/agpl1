@@ -35,6 +35,7 @@ import FillGraph from './pages/Admin/FillGraph'
 import KitchenGraph from './pages/Admin/KitchenGraph'
 import Graph from './pages/Admin/Graph'
 import Dispatched from './pages/Admin/Dispatched'
+import PouchMatch from './pages/Admin/PouchMatch'
 import Pouch from './pages/Admin/Pouch'
 import Costing from './pages/Admin/Costing'
 import RawMaterials from './pages/Admin/RawMaterials'
@@ -102,6 +103,7 @@ const App = () => {
    <Route path='Graph/Kitchen-Graph' element={<KitchenGraph/>}></Route>
    <Route path='Graph' element={<Graph/>}></Route>
    <Route path='Dispatched' element={<Dispatched/>}></Route>
+   <Route path='Pouch-Match' element={<PouchMatch/>}></Route>
    <Route path='Costing' element={<Costing/>}></Route>
    <Route path='Raw-Materials' element={<RawMaterials/>}></Route>
    <Route path='Recipe-Master' element={<RecipeMaster/>}></Route>

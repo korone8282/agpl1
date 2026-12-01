@@ -18,7 +18,7 @@ const getFormattedDateValue = (dateState) => {
     return raw.trim();
   }
   const now = new Date();
-  const year = 2026;
+  const year = Number(dateState?.year) || 2026;
   const m = Number(dateState?.month) || (now.getMonth() + 1);
   const d = Number(raw) > 0 && Number(raw) <= 31 ? Number(raw) : now.getDate();
   return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;

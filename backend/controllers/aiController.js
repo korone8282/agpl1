@@ -10,6 +10,7 @@ const MaterialIssue = require('../models/materialIssueModel');
 const AiMemory = require('../models/aiMemoryModel');
 const KitchenVariance = require('../models/kitchenVarianceModel');
 const UniversalPouch = require('../models/universalPouchModel');
+const { getActiveYear, getDaysInMonth } = require('../utils/appYear');
 
 const stopWords = new Set([
   'raw', 'material', 'materials', 'stock', 'pouch', 'pouches', 'plan', 'plans', 'order', 'orders',
@@ -108,9 +109,9 @@ const MONTH_PATTERNS = [
 ];
 
 // Helper: parse date ranges (supports today, yesterday, last N days, last week, named months like Sept, specific dates)
-function parseTimeframe(text) {
+function parseTimeframe(text, activeYear = 2026) {
   const now = new Date();
-  const currentYear = 2026;
+  const currentYear = Number(activeYear) || 2026;
   const lower = text.toLowerCase();
 
   if (lower.includes('tomorrow')) {
@@ -1006,6 +1007,345 @@ async function calculateRecipeByYieldOrBatch(query, allProducts, decimalPlaces =
   };
 }
 
+// 4B. REVERSE INGREDIENT-CONSTRAINED BATCH & YIELD CALCULATOR
+// Example: "in utthishta alfredo sauce how many batch could be made using 180 kg cream"
+async function calculateIngredientConstrainedBatches(query, allProducts, decimalPlaces = 4) {
+  const qLower = query.toLowerCase();
+  const [allRecipes, allMaterials] = await Promise.all([
+    Recipe.find({}),
+    RawMaterial.find({})
+  ]);
+
+  // 1. Find best matching recipe (strongly prioritizing BOTH buyerName AND productName matches)
+  const queryWords = qLower
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(t => t.length >= 2 && !stopWords.has(t) && !/^\d+$/.test(t));
+
+  let matchedRecipe = null;
+  let bestRecipeScore = 0;
+
+  for (const r of allRecipes) {
+    const pLow = (r.productName || '').trim().toLowerCase();
+    const bLow = (r.buyerName || '').trim().toLowerCase();
+    let score = 0;
+
+    if (pLow && qLower.includes(pLow)) score += 12 + pLow.length * 0.2;
+    if (bLow && bLow !== 'general' && qLower.includes(bLow)) score += 10 + bLow.length * 0.1;
+
+    const pTokens = pLow.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(t => t.length >= 3);
+    const bTokens = bLow.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(t => t.length >= 3);
+
+    pTokens.forEach(pt => {
+      if (queryWords.some(qw => qw === pt || (qw.length >= 4 && (pt.includes(qw) || qw.includes(pt))))) {
+        score += 3;
+      }
+    });
+    bTokens.forEach(bt => {
+      if (queryWords.some(qw => qw === bt || (qw.length >= 4 && (bt.includes(qw) || qw.includes(bt))))) {
+        score += 2.5;
+      }
+    });
+
+    if (score > bestRecipeScore) {
+      bestRecipeScore = score;
+      matchedRecipe = r;
+    }
+  }
+
+  // Fallback via product match
+  if (!matchedRecipe || bestRecipeScore < 3) {
+    const matchedProd = findBestProductMatch(qLower, allProducts);
+    if (matchedProd) {
+      matchedRecipe =
+        allRecipes.find(
+          r =>
+            r.productName.toLowerCase() === matchedProd.name.toLowerCase() &&
+            (!matchedProd.buyer || (r.buyerName || '').toLowerCase() === matchedProd.buyer.toLowerCase())
+        ) ||
+        allRecipes.find(r => r.productName.toLowerCase().includes(matchedProd.name.toLowerCase()));
+    }
+  }
+
+  if (!matchedRecipe) {
+    return {
+      found: false,
+      reason: 'NO_RECIPE',
+      sampleRecipes: allRecipes.slice(0, 6).map(r => ({
+        productName: r.productName,
+        buyerName: r.buyerName || 'General',
+        recipeYieldKg: getRecipeStandardYieldKg(r),
+        ingredientCount: r.ingredients?.length || 0
+      }))
+    };
+  }
+
+  const recipeYieldKg = getRecipeStandardYieldKg(matchedRecipe);
+  const ingredients = matchedRecipe.ingredients || [];
+
+  // Helper to enrich a recipe ingredient with its live RawMaterial stock & kg per 1 batch
+  const enrichedIngredients = ingredients.map((ing, idx) => {
+    const u = String(ing.unit || 'kg').trim().toLowerCase();
+    const unitMult = u === 'g' || u === 'gm' || u === 'ml' ? 0.001 : 1;
+    const baseEdibleKg = Number(ing.edibleQuantity || 0) * unitMult;
+    const lossFactor = Number(ing.lossFactor) || 1.0;
+    const baseGrossKg = baseEdibleKg * lossFactor;
+
+    const rmDoc = allMaterials.find(
+      rm =>
+        (ing.rawMaterial && String(rm._id) === String(ing.rawMaterial)) ||
+        rm.name.trim().toLowerCase() === (ing.materialName || '').trim().toLowerCase()
+    );
+    const stockUnit = rmDoc ? rmDoc.baseUnit : 'kg';
+    const availStockUnits = rmDoc ? Number(rmDoc.currentStock) || 0 : 0;
+    const variants = getRmVariants(rmDoc);
+    const isNonStd = isNonStdUnit(stockUnit) && variants.length > 0;
+    const primaryVariantKg = isNonStd ? variants[0] : 0;
+    const availStockKg = isNonStd ? parseFloat((availStockUnits * primaryVariantKg).toFixed(4)) : availStockUnits;
+
+    return {
+      index: idx + 1,
+      materialName: ing.materialName,
+      baseEdibleKg: parseFloat(baseEdibleKg.toFixed(4)),
+      lossFactor: parseFloat(lossFactor.toFixed(4)),
+      baseGrossKg: parseFloat(baseGrossKg.toFixed(4)),
+      stockUnit,
+      isNonStd,
+      variants,
+      primaryVariantKg,
+      availStockUnits,
+      availStockKg
+    };
+  });
+
+  // 2. Match the target constraining ingredient inside this recipe
+  // Strip out matched recipe buyer/product words when scoring ingredient names to avoid false positives
+  const recipeWordsToIgnore = new Set(
+    `${matchedRecipe.productName || ''} ${matchedRecipe.buyerName || ''}`
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+  );
+
+  // Extract phrase after "using / with / have / had / ingredient / from" for targeted boosting
+  const constraintClauseMatch = qLower.match(
+    /(?:using|with|from|if\s+i\s+have|i\s+have|i\s+had|we\s+have|ingredient)\s+([^,?.]+)/i
+  );
+  const constraintClause = constraintClauseMatch ? constraintClauseMatch[1].toLowerCase() : '';
+
+  let targetIng = null;
+  let bestIngScore = 0;
+
+  for (const ing of enrichedIngredients) {
+    const ingNameLow = (ing.materialName || '').trim().toLowerCase();
+    if (!ingNameLow) continue;
+    let score = 0;
+
+    if (constraintClause && constraintClause.includes(ingNameLow)) {
+      score += 20 + ingNameLow.length * 0.3;
+    } else if (qLower.includes(ingNameLow)) {
+      score += 14 + ingNameLow.length * 0.2;
+    }
+
+    const ingTokens = ingNameLow
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(t => t.length >= 3 && !stopWords.has(t));
+
+    ingTokens.forEach(tok => {
+      if (constraintClause && constraintClause.includes(tok)) {
+        score += 8;
+      } else if (qLower.includes(tok) && !recipeWordsToIgnore.has(tok)) {
+        score += 5;
+      } else if (qLower.includes(tok)) {
+        score += 1.5;
+      }
+    });
+
+    if (score > bestIngScore) {
+      bestIngScore = score;
+      targetIng = ing;
+    }
+  }
+
+  // If no specific ingredient mentioned, find the bottleneck ingredient from live stock
+  let usedBottleneckMode = false;
+  if (!targetIng || bestIngScore < 4) {
+    usedBottleneckMode = true;
+    const withReq = enrichedIngredients.filter(i => i.baseGrossKg > 0);
+    if (withReq.length > 0) {
+      withReq.sort((a, b) => (a.availStockKg / a.baseGrossKg) - (b.availStockKg / b.baseGrossKg));
+      targetIng = withReq[0];
+    }
+  }
+
+  if (!targetIng || targetIng.baseGrossKg <= 0) {
+    return {
+      found: false,
+      reason: 'NO_INGREDIENT',
+      recipe: {
+        productName: matchedRecipe.productName,
+        buyerName: matchedRecipe.buyerName || 'General',
+        recipeYieldKg,
+        ingredients: enrichedIngredients.map(i => ({
+          materialName: i.materialName,
+          baseGrossKg: i.baseGrossKg,
+          availStockKg: i.availStockKg
+        }))
+      }
+    };
+  }
+
+  // 3. Extract explicit available quantity of targetIng from the query (or fall back to Live Stock Ledger!)
+  let availableQtyKg = null;
+  let qtySource = 'LIVE_STOCK';
+  let userEnteredQtyRaw = null;
+
+  // Remove "original batch is 220 kg" / "batch is 220 kg" phrases so we don't confuse batch weight with ingredient qty
+  const cleanedForQty = qLower.replace(
+    /(?:original|standard|recipe)?\s*batch\s*(?:is|of|=|size)?\s*\d+(?:\.\d+)?\s*(?:kg|kgs)/gi,
+    ' '
+  );
+
+  const convertToKg = (numVal, unitStr) => {
+    const u = String(unitStr || 'kg').trim().toLowerCase();
+    if (u === 'g' || u === 'gm' || u === 'gms' || u === 'ml') return numVal * 0.001;
+    if (targetIng.isNonStd && targetIng.primaryVariantKg > 0 && !['kg', 'kgs', 'l', 'ltr'].includes(u)) {
+      return numVal * targetIng.primaryVariantKg;
+    }
+    return numVal;
+  };
+
+  if (!usedBottleneckMode) {
+    const ingTokens = (targetIng.materialName || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(t => t.length >= 3);
+    const ingPattern = [targetIng.materialName.toLowerCase(), ...ingTokens]
+      .map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|');
+
+    // Pattern A: "180 kg cream" / "180kg of fresh cream" / "10 tins cream"
+    const qtyBeforeIng = new RegExp(
+      `(\\d+(?:\\.\\d+)?)\\s*(kg|kgs|g|gm|gms|l|ltr|ml|tin|tins|can|cans|bag|bags|pkt|pkts|box|boxes|drum|drums)?\\s*(?:of\\s+)?(?:${ingPattern})`,
+      'i'
+    );
+    // Pattern B: "cream 180 kg" / "cream is 180kg"
+    const qtyAfterIng = new RegExp(
+      `(?:${ingPattern})\\s*(?:is|of|=|:|-|stock|available)?\\s*(\\d+(?:\\.\\d+)?)\\s*(kg|kgs|g|gm|gms|l|ltr|ml|tin|tins|can|cans|bag|bags|pkt|pkts|box|boxes|drum|drums)?`,
+      'i'
+    );
+    // Pattern C: "using 180 kg" / "had 180 kg" / "have 180 kg"
+    const qtyAfterPrep = /(?:using|with|had|have|got|available)\s+(\d+(?:\.\d+)?)\s*(kg|kgs|g|gm|gms|l|ltr|ml|tin|tins|can|cans|bag|bags)?/i;
+
+    const mA = cleanedForQty.match(qtyBeforeIng);
+    const mB = cleanedForQty.match(qtyAfterIng);
+    const mC = cleanedForQty.match(qtyAfterPrep);
+
+    const bestQtyMatch = mA || mB || mC;
+    if (bestQtyMatch) {
+      const numVal = parseFloat(bestQtyMatch[1]);
+      const unitVal = bestQtyMatch[2] || 'kg';
+      if (!isNaN(numVal) && numVal > 0) {
+        availableQtyKg = parseFloat(convertToKg(numVal, unitVal).toFixed(4));
+        qtySource = 'USER_INPUT';
+        userEnteredQtyRaw = `${numVal} ${unitVal}`;
+      }
+    }
+  }
+
+  if (availableQtyKg === null) {
+    availableQtyKg = targetIng.availStockKg;
+    qtySource = 'LIVE_STOCK';
+  }
+
+  // 4. Reverse Batch & Practical Yield Calculations (4-decimal precision)
+  const ingPerBatchGrossKg = targetIng.baseGrossKg;
+  const ingPerBatchEdibleKg = targetIng.baseEdibleKg;
+  const maxExactBatches = ingPerBatchGrossKg > 0 ? parseFloat((availableQtyKg / ingPerBatchGrossKg).toFixed(4)) : 0;
+  const maxExactYieldKg = parseFloat((maxExactBatches * recipeYieldKg).toFixed(4));
+  const maxWholeBatches = Math.floor(maxExactBatches);
+  const wholeBatchesYieldKg = parseFloat((maxWholeBatches * recipeYieldKg).toFixed(4));
+  const wholeBatchesIngNeededKg = parseFloat((maxWholeBatches * ingPerBatchGrossKg).toFixed(4));
+  const wholeBatchesLeftoverKg = parseFloat((availableQtyKg - wholeBatchesIngNeededKg).toFixed(4));
+
+  // Practical clean rounded batch size that fits within availableQtyKg (e.g. 200.56 kg -> 200 kg batch!)
+  const roundingStep = maxExactYieldKg >= 50 ? 10 : maxExactYieldKg >= 10 ? 5 : 1;
+  let practicalYieldKg = Math.floor(maxExactYieldKg / roundingStep) * roundingStep;
+  if (practicalYieldKg <= 0 && maxExactYieldKg > 0) {
+    practicalYieldKg = parseFloat(maxExactYieldKg.toFixed(2));
+  }
+  const practicalBatches = recipeYieldKg > 0 ? parseFloat((practicalYieldKg / recipeYieldKg).toFixed(4)) : 0;
+  const practicalIngNeededKg = parseFloat((ingPerBatchGrossKg * practicalBatches).toFixed(4));
+  const practicalLeftoverKg = parseFloat((availableQtyKg - practicalIngNeededKg).toFixed(4));
+
+  // Estimated pouches produced (using nominalBatchYieldPouches)
+  const nominalPouches = matchedRecipe.nominalBatchYieldPouches || 250;
+  const practicalEstPouches = Math.floor(practicalBatches * nominalPouches);
+  const maxEstPouches = Math.floor(maxExactBatches * nominalPouches);
+
+  // Full BOM scaled to both Practical Batch Yield AND Exact Max Yield
+  const scaledIngredients = enrichedIngredients.map(ing => {
+    const practicalGrossKg = parseFloat((ing.baseGrossKg * practicalBatches).toFixed(4));
+    const practicalEdibleKg = parseFloat((ing.baseEdibleKg * practicalBatches).toFixed(4));
+    const exactMaxGrossKg = parseFloat((ing.baseGrossKg * maxExactBatches).toFixed(4));
+    const isTarget = ing.materialName.toLowerCase() === targetIng.materialName.toLowerCase();
+    const effectiveStockKg = isTarget ? availableQtyKg : ing.availStockKg;
+    const deficitPracticalKg = Math.max(0, parseFloat((practicalGrossKg - effectiveStockKg).toFixed(4)));
+
+    return {
+      ...ing,
+      isTarget,
+      practicalEdibleKg,
+      practicalGrossKg,
+      exactMaxGrossKg,
+      effectiveStockKg,
+      deficitPracticalKg,
+      isSufficientForPractical: deficitPracticalKg === 0
+    };
+  });
+
+  const otherShortages = scaledIngredients.filter(i => !i.isTarget && !i.isSufficientForPractical);
+
+  return {
+    found: true,
+    usedBottleneckMode,
+    qtySource,
+    userEnteredQtyRaw,
+    recipe: {
+      productName: matchedRecipe.productName,
+      buyerName: matchedRecipe.buyerName || 'General',
+      recipeYieldKg,
+      nominalBatchYieldPouches: nominalPouches,
+      packSizes: matchedRecipe.packSizes || []
+    },
+    targetIngredient: {
+      materialName: targetIng.materialName,
+      baseEdibleKg: ingPerBatchEdibleKg,
+      lossFactor: targetIng.lossFactor,
+      baseGrossKg: ingPerBatchGrossKg,
+      availableQtyKg,
+      liveStockKg: targetIng.availStockKg
+    },
+    maxExactBatches,
+    maxExactYieldKg,
+    maxEstPouches,
+    maxWholeBatches,
+    wholeBatchesYieldKg,
+    wholeBatchesIngNeededKg,
+    wholeBatchesLeftoverKg,
+    practicalYieldKg,
+    practicalBatches,
+    practicalIngNeededKg,
+    practicalLeftoverKg,
+    practicalEstPouches,
+    scaledIngredients,
+    otherShortagesCount: otherShortages.length
+  };
+}
+
 // 5. PO POUCH TRACKER & PROGRESSIVE POUCH ALLOCATION (Universal vs Exclusive Pouches)
 async function calculatePoPouchTrackerSummary(query, allProducts) {
   const currentMonth = new Date().getMonth() + 1;
@@ -1132,7 +1472,7 @@ async function generateContextualSuggestions(lastIntent, lastMatchedProduct, pre
       suggestions.push(`Show PO Pouch Tracker & progressive pouch balance`);
       suggestions.push(`Show Universal vs Exclusive pouch stock`);
       suggestions.push(`For PO-55863 are there enough pouches and raw material?`);
-    } else if (lastIntent === 'KITCHEN_ISSUE_CALC' || lastIntent === 'RECIPES') {
+    } else if (lastIntent === 'KITCHEN_ISSUE_CALC' || lastIntent === 'RECIPES' || lastIntent === 'INGREDIENT_CAPACITY_CALC') {
       suggestions.push(`Show PO Pouch Tracker & progressive pouch balance`);
       suggestions.push(`Show raw materials with unit variants (tins / kg)`);
       suggestions.push(`Audit factory data for typos, pack sizes & variance`);
@@ -1341,7 +1681,8 @@ exports.chatWithAi = async (req, res) => {
       }
     }
 
-    const timeframe = parseTimeframe(qLower);
+    const activeYear = await getActiveYear(req);
+    const timeframe = parseTimeframe(qLower, activeYear);
     const allProducts = await Product.find({}, 'name buyer pouches dispatched');
     const matchedProduct = findBestProductMatch(qLower, allProducts);
 
@@ -1947,6 +2288,121 @@ exports.chatWithAi = async (req, res) => {
       }
     }
 
+    // 3A-2. REVERSE INGREDIENT-CONSTRAINED BATCH / YIELD CALCULATOR
+    // e.g. "in utthishta alfredo sauce how many batch could be made using 180 kg cream"
+    else if (
+      !qLower.includes('po-') &&
+      !qLower.includes('buyer order') &&
+      (
+        (/(?:how\s+many|how\s+much|max(?:imum)?|what\s+size)\s+(?:kg\s+)?(?:batch(?:es)?|yield)/i.test(qLower) &&
+          /(?:using|with|from|if\s+i\s+have|i\s+have|i\s+had|we\s+have|ingredient|stock|available|could\s+be\s+made|can\s+be\s+made|can\s+we\s+make|can\s+i\s+make)/i.test(qLower)) ||
+        (/(?:batch(?:es)?|yield)\s+(?:can|could|will|would)\s+(?:be\s+made|we\s+make|i\s+make|be\s+produced)/i.test(qLower)) ||
+        (/(?:i\s+have|i\s+had|we\s+have|using|with)\s+\d+(?:\.\d+)?\s*(?:kg|kgs|g|gm|gms|l|ltr|ml|tin|tins|can|cans|bag|bags)/i.test(qLower) &&
+          /(?:how\s+many|how\s+much|batch|batches|yield|make|made|produce|translates)/i.test(qLower))
+      )
+    ) {
+      intent = 'INGREDIENT_CAPACITY_CALC';
+      const capRes = await calculateIngredientConstrainedBatches(q, allProducts, prefs.decimalPlaces);
+      contextData = { query: q, capRes };
+
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions });
+      }
+
+      if (!capRes.found) {
+        if (capRes.reason === 'NO_INGREDIENT' && capRes.recipe) {
+          answer = `### ⚖️ Ingredient-Based Batch Capacity: **${capRes.recipe.productName}** (${capRes.recipe.buyerName})\n\n`;
+          answer += `I found the recipe (Original Batch: **${formatNum(capRes.recipe.recipeYieldKg, 4)} kg**), but could not match the specific ingredient you asked for.\n\n`;
+          answer += `**Ingredients in this recipe:**\n`;
+          capRes.recipe.ingredients.forEach((ing, i) => {
+            answer += `${i + 1}. **${ing.materialName}** — ${formatNum(ing.baseGrossKg, 4)} kg / batch *(Live stock: ${formatNum(ing.availStockKg, 4)} kg)*\n`;
+          });
+        } else {
+          answer = `### ⚖️ Ingredient-Based Batch & Yield Capacity Calculator\n\n`;
+          answer += `I couldn't identify the recipe from your question. Please mention the product (and buyer if applicable) along with the ingredient and quantity.\n\n`;
+          if (capRes.sampleRecipes && capRes.sampleRecipes.length > 0) {
+            const sample = capRes.sampleRecipes[0];
+            answer += `💡 *Example:* *"In ${sample.buyerName} ${sample.productName}, how many batches could be made using 180 kg cream?"*`;
+          }
+        }
+      } else {
+        const {
+          recipe,
+          targetIngredient,
+          qtySource,
+          usedBottleneckMode,
+          maxExactBatches,
+          maxExactYieldKg,
+          maxEstPouches,
+          maxWholeBatches,
+          wholeBatchesYieldKg,
+          wholeBatchesIngNeededKg,
+          wholeBatchesLeftoverKg,
+          practicalYieldKg,
+          practicalBatches,
+          practicalIngNeededKg,
+          practicalLeftoverKg,
+          practicalEstPouches,
+          scaledIngredients,
+          otherShortagesCount
+        } = capRes;
+
+        const sourceBadge =
+          qtySource === 'USER_INPUT'
+            ? `Given Qty: **${formatNum(targetIngredient.availableQtyKg, 4)} kg**`
+            : `Live Stock Ledger Qty: **${formatNum(targetIngredient.availableQtyKg, 4)} kg**`;
+
+        answer = `### ⚖️ Batch & Yield Capacity: **${recipe.productName}** (${recipe.buyerName})\n\n`;
+        if (usedBottleneckMode) {
+          answer += `> 🔍 *No specific ingredient was named, so I checked all ingredients against Live Stock Ledger — the limiting (bottleneck) ingredient is **${targetIngredient.materialName}**.*\n\n`;
+        }
+
+        answer += `- **Original Recipe Batch Size:** **${formatNum(recipe.recipeYieldKg, 4)} kg** *(~${recipe.nominalBatchYieldPouches} pouches/batch)*\n`;
+        answer += `- **Constraining Ingredient:** **${targetIngredient.materialName}** — requires **${formatNum(targetIngredient.baseGrossKg, 4)} kg** per 1 original batch`;
+        if (targetIngredient.lossFactor > 1) {
+          answer += ` *(Edible: ${formatNum(targetIngredient.baseEdibleKg, 4)} kg × ${formatNum(targetIngredient.lossFactor, 4)} loss factor)*`;
+        }
+        answer += `\n`;
+        answer += `- **Available ${targetIngredient.materialName}:** ${sourceBadge}\n\n`;
+
+        answer += `#### 🎯 Translates To:\n`;
+        answer += `- ✅ **Practical Rounded Batch Size:** **${formatNum(practicalYieldKg, 4)} kg batch** (**${formatNum(practicalBatches, 4)} batches** | ~${practicalEstPouches.toLocaleString()} pouches)\n`;
+        answer += `  - Requires **${formatNum(practicalIngNeededKg, 4)} kg** of **${targetIngredient.materialName}** *(leaves **${formatNum(practicalLeftoverKg, 4)} kg** spare)*\n`;
+        answer += `- 📐 **Exact Maximum Possible:** **${formatNum(maxExactYieldKg, 4)} kg batch** (**${formatNum(maxExactBatches, 4)} batches** | ~${maxEstPouches.toLocaleString()} pouches) using all **${formatNum(targetIngredient.availableQtyKg, 4)} kg**\n`;
+        if (maxWholeBatches >= 1) {
+          answer += `- 🔢 **Full Original Batches (${formatNum(recipe.recipeYieldKg, 4)} kg each):** **${maxWholeBatches} full batch${maxWholeBatches > 1 ? 'es' : ''}** (**${formatNum(wholeBatchesYieldKg, 4)} kg**) — uses **${formatNum(wholeBatchesIngNeededKg, 4)} kg** *(leaves **${formatNum(wholeBatchesLeftoverKg, 4)} kg** spare)*\n`;
+        }
+        answer += `\n`;
+
+        answer += `#### 📋 Scaled Ingredient Breakdown for **${formatNum(practicalYieldKg, 4)} kg** Batch *(vs. Exact Max ${formatNum(maxExactYieldKg, 4)} kg)*\n\n`;
+        answer += `| # | Ingredient | Original (${formatNum(recipe.recipeYieldKg, 2)} kg) | **For ${formatNum(practicalYieldKg, 2)} kg Batch** | For Max (${formatNum(maxExactYieldKg, 2)} kg) | Live Stock | Status |\n`;
+        answer += `| :---: | :--- | :---: | :---: | :---: | :---: | :--- |\n`;
+
+        scaledIngredients.forEach(ing => {
+          const nameCell = ing.isTarget ? `**⭐ ${ing.materialName}**` : `**${ing.materialName}**`;
+          const stockCell = ing.isTarget && qtySource === 'USER_INPUT'
+            ? `**${formatNum(ing.effectiveStockKg, 4)} kg** *(given)*`
+            : `${formatNum(ing.availStockKg, 4)} kg`;
+          const statusCell = ing.isTarget
+            ? `🎯 Target (${formatNum(practicalLeftoverKg, 4)} kg spare)`
+            : ing.isSufficientForPractical
+            ? `🟢 Sufficient`
+            : `🔴 Short by ${formatNum(ing.deficitPracticalKg, 4)} kg`;
+
+          answer += `| ${ing.index} | ${nameCell} | ${formatNum(ing.baseGrossKg, 4)} kg | **${formatNum(ing.practicalGrossKg, 4)} kg** | ${formatNum(ing.exactMaxGrossKg, 4)} kg | ${stockCell} | ${statusCell} |\n`;
+        });
+
+        if (otherShortagesCount > 0) {
+          answer += `\n⚠️ **Heads-up:** **${otherShortagesCount} other ingredient(s)** in this recipe currently show a stock deficit in the Live Stock Ledger for a **${formatNum(practicalYieldKg, 4)} kg** batch.\n`;
+        } else {
+          answer += `\n🟢 **All other recipe ingredients have sufficient stock** in the Live Stock Ledger for this **${formatNum(practicalYieldKg, 4)} kg** batch!\n`;
+        }
+        answer += `\n💡 *Tip: In **Kitchen Store Issue**, select **By Yield** and enter **${formatNum(practicalYieldKg, 4)} kg** as Given Yield to auto-scale & deduct stock.*`;
+      }
+    }
+
     // 3B. HISTORICAL OPERATIONAL ANALYTICS: WORKER COUNT, POUCHES PRODUCED, POUCHES PACKED, KITCHEN YIELD
     else if (
       qLower.includes('worker') ||
@@ -2436,11 +2892,10 @@ exports.chatWithAi = async (req, res) => {
         const stockIn = Number(monthPouch.stock) || 0;
 
         // Fetch current month filling usage
-        const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        const year = new Date().getFullYear();
-        const start = new Date(year, currentMonth - 1, 1);
-        const end = new Date(year, currentMonth - 1, days[currentMonth - 1]);
-        end.setHours(23, 59, 59, 999);
+        const year = activeYear;
+        const daysInMonth = getDaysInMonth(year, currentMonth);
+        const start = new Date(Date.UTC(year, currentMonth - 1, 1, 0, 0, 0, 0));
+        const end = new Date(Date.UTC(year, currentMonth - 1, daysInMonth, 23, 59, 59, 999));
 
         const fillingDocs = await Data.find({
           sectionMain: 'Filling',

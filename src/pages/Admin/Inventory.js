@@ -35,6 +35,7 @@ const Inventory = () => {
   };
 
   const { userinfo } = useSelector((state) => state.auth);
+  const activeYear = useSelector((state) => state.data?.year) || 2026;
 
   useEffect(() => {
     async function getProducts() {
@@ -76,7 +77,7 @@ const Inventory = () => {
     getCategories();
     getProducts();
     getData();
-  }, [userinfo.token]);
+  }, [userinfo.token, activeYear]);
 
   function handleSearch(val) {
     if (val === "") {

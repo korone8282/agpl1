@@ -15,6 +15,7 @@ import PageTransition from '../PageTransition';
 const Monthly = () => {
 
   const {userinfo} = useSelector(state => state.auth);
+  const activeYear = useSelector(state => state.data?.year) || 2026;
 
   const pSize = [0.125,0.13,0.175,0.2,0.22,0.225,0.25,0.3,0.35,0.375,0.4,0.45,0.5,0.6,1];
 
@@ -57,7 +58,7 @@ const Monthly = () => {
                   }
 
                   getData();
-                 }, [month,userinfo.token]);
+                 }, [month,userinfo.token,activeYear]);
 
   let sum = 0;
 
@@ -80,7 +81,7 @@ const Monthly = () => {
                 <span className="text-zinc-500 text-xs font-mono">• Monthly Consolidation</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Monthly Performance Report: <span className="text-primary">{months[month - 1].month}</span>
+                Monthly Performance Report: <span className="text-primary">{months[month - 1].month} {activeYear}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Aggregated pouch production, net yield, and packaging loss across sizes.

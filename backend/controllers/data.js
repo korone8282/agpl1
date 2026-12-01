@@ -1,5 +1,6 @@
 require('dotenv').config();
 const Data = require('../models/dataModel');
+const { getActiveYear, getDaysInMonth } = require('../utils/appYear');
 
 exports.createData = async (event) => {
   try {
@@ -34,10 +35,9 @@ exports.readData = async (event) => {
   try {
 
     const { date, month } = event.pathParameters || {};
-    const start = new Date(`2026-${month}-${date}`);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(`2026-${month}-${date}`);
-    end.setHours(23, 59, 59, 999);
+    const activeYear = await getActiveYear();
+    const start = new Date(Date.UTC(activeYear, Number(month) - 1, Number(date), 0, 0, 0, 0));
+    const end = new Date(Date.UTC(activeYear, Number(month) - 1, Number(date), 23, 59, 59, 999));
     const existData = await Data.find({ createdAt: { $gte: start, $lte: end } });
     if (!existData.length) {
       return { statusCode: 404, body: JSON.stringify({ message: "data doesn't exists" }) };
@@ -100,11 +100,11 @@ exports.readBuyerData = async (event) => {
 exports.readMonthlyData = async (event) => {
   try {
     const { month } = event.pathParameters || {};
-    const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    const startDate = new Date(`2026-${month}-01`);
-    startDate.setHours(0, 0, 0, 0);
-    const endDate = new Date(`2026-${month}-${days[month - 1]}`);
-    endDate.setHours(23, 59, 59, 999);
+    const activeYear = await getActiveYear();
+    const m = Number(month);
+    const daysInMonth = getDaysInMonth(activeYear, m);
+    const startDate = new Date(Date.UTC(activeYear, m - 1, 1, 0, 0, 0, 0));
+    const endDate = new Date(Date.UTC(activeYear, m - 1, daysInMonth, 23, 59, 59, 999));
     const existData = await Data.find({ createdAt: { $gte: startDate, $lte: endDate } });
     if (!existData.length) {
       return { statusCode: 404, body: JSON.stringify({ message: "data doesn't exists" }) };

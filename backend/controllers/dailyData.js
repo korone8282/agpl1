@@ -1,11 +1,12 @@
 require("dotenv").config();
 const Data = require('../models/dataModel');
+const { getActiveYear, setActiveYear, getDaysInMonth } = require('../utils/appYear');
 
 // Helper: parse any date string ("YYYY-MM-DD", "DD-MM-YYYY", day number, or Date) into Noon UTC (12:00:00.000Z)
 // so it never shifts to the previous or next day across UTC / IST / US timezones.
-function parseCalendarDate(input, fallbackMonth) {
+function parseCalendarDate(input, fallbackMonth, activeYear = 2026) {
     const now = new Date();
-    const defaultYear = 2026;
+    const defaultYear = Number(activeYear) || 2026;
     const defaultMonth = Number(fallbackMonth) || (now.getMonth() + 1);
 
     if (!input) {
@@ -74,10 +75,11 @@ try {
 
     const {string,dayTime} = req.params;
 
+    const activeYear = await getActiveYear(req);
     const dataItems = req.body;
     const section = string.split("_")[0];
     const rawDatePart = string.split("_").slice(1).join("_");
-    const { year, month, day } = parseCalendarDate(rawDatePart);
+    const { year, month, day } = parseCalendarDate(rawDatePart, null, activeYear);
     const { start, end, noon: newdate } = getDayBoundsUTC(year, month, day);
 
      if(!dataItems.length){
@@ -123,10 +125,11 @@ try {
 exports.readData = async(req,res) => {
     try {
     
+        const activeYear = await getActiveYear(req);
         const {date,month} = req.params;
-        const parsed = parseCalendarDate(date, month);
+        const parsed = parseCalendarDate(date, month, activeYear);
         const targetMonth = Number(month) || parsed.month;
-        const { start, end } = getDayBoundsUTC(parsed.year || 2026, targetMonth, parsed.day);
+        const { start, end } = getDayBoundsUTC(parsed.year || activeYear, targetMonth, parsed.day);
 
         const existData = await Data.find({createdAt:{
             $gte:start,
@@ -202,8 +205,9 @@ exports.readBuyerData = async(req,res) => {
             })
          }
     
-        const sParsed = parseCalendarDate(start);
-        const eParsed = parseCalendarDate(end);
+        const activeYear = await getActiveYear(req);
+        const sParsed = parseCalendarDate(start, null, activeYear);
+        const eParsed = parseCalendarDate(end, null, activeYear);
         const startDate = getDayBoundsUTC(sParsed.year, sParsed.month, sParsed.day).start;
         const endDate = getDayBoundsUTC(eParsed.year, eParsed.month, eParsed.day).end;
 
@@ -234,12 +238,12 @@ exports.readBuyerData = async(req,res) => {
 exports.readMonthlyData = async(req,res) => {
             try {
 
-                const days = [31,29,31,30,31,30,31,31,30,31,30,31];
-
+                const activeYear = await getActiveYear(req);
                 const {month} = req.params;
                 const m = Number(month);
-                const startDate = new Date(Date.UTC(2026, m - 1, 1, 0, 0, 0, 0));
-                const endDate = new Date(Date.UTC(2026, m - 1, days[m - 1], 23, 59, 59, 999));
+                const daysInMonth = getDaysInMonth(activeYear, m);
+                const startDate = new Date(Date.UTC(activeYear, m - 1, 1, 0, 0, 0, 0));
+                const endDate = new Date(Date.UTC(activeYear, m - 1, daysInMonth, 23, 59, 59, 999));
 
                 const existData = await Data.find({createdAt:{
                     $gte:startDate,
@@ -271,8 +275,9 @@ exports.readDvN = async(req,res) => {
 
                         const {start,end} = req.body;
                   
-                        const sParsed = parseCalendarDate(start);
-                        const eParsed = parseCalendarDate(end);
+                        const activeYear = await getActiveYear(req);
+                        const sParsed = parseCalendarDate(start, null, activeYear);
+                        const eParsed = parseCalendarDate(end, null, activeYear);
                         const startDate = getDayBoundsUTC(sParsed.year, sParsed.month, sParsed.day).start;
                         const endDate = getDayBoundsUTC(eParsed.year, eParsed.month, eParsed.day).end;
                 
@@ -305,7 +310,8 @@ exports.readKvF = async(req,res) => {
 
                                 const {datey} = req.body;
 
-                                const parsed = parseCalendarDate(datey);
+                                const activeYear = await getActiveYear(req);
+                                const parsed = parseCalendarDate(datey, null, activeYear);
                                 const { start: startDate, end: endDate } = getDayBoundsUTC(parsed.year, parsed.month, parsed.day);
 
                                 const existData = await Data.find({createdAt:{
@@ -344,8 +350,9 @@ exports.ProductData = async(req,res) => {
                             });
                         }
 
-                        const sParsed = parseCalendarDate(start);
-                        const eParsed = parseCalendarDate(end);
+                        const activeYear = await getActiveYear(req);
+                        const sParsed = parseCalendarDate(start, null, activeYear);
+                        const eParsed = parseCalendarDate(end, null, activeYear);
                         const startDate = getDayBoundsUTC(sParsed.year, sParsed.month, sParsed.day).start;
                         const endDate = getDayBoundsUTC(eParsed.year, eParsed.month, eParsed.day).end;
 
@@ -388,15 +395,27 @@ exports.ProductData = async(req,res) => {
 exports.readLeft = async(req,res) => {
                             try {
                             
+                                const activeYear = await getActiveYear(req);
                                 const now = new Date();
-                                const upperDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999));
-                                const lowerDate = new Date(upperDate.getTime() - 14 * 24 * 60 * 60 * 1000);
-                                lowerDate.setUTCHours(0, 0, 0, 0);
+                                let existData;
 
-                                const existData = await Data.find({createdAt:{
-                                    $gte:lowerDate,
-                                    $lte:upperDate
-                                }}).sort({"createdAt": -1});
+                                if (activeYear === now.getUTCFullYear()) {
+                                    const upperDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999));
+                                    const lowerDate = new Date(upperDate.getTime() - 14 * 24 * 60 * 60 * 1000);
+                                    lowerDate.setUTCHours(0, 0, 0, 0);
+
+                                    existData = await Data.find({createdAt:{
+                                        $gte:lowerDate,
+                                        $lte:upperDate
+                                    }}).sort({"createdAt": -1});
+                                } else {
+                                    const startOfYear = new Date(Date.UTC(activeYear, 0, 1, 0, 0, 0, 0));
+                                    const endOfYear = new Date(Date.UTC(activeYear, 11, 31, 23, 59, 59, 999));
+                                    existData = await Data.find({createdAt:{
+                                        $gte:startOfYear,
+                                        $lte:endOfYear
+                                    }}).sort({"createdAt": -1}).limit(60);
+                                }
 
                                     if(!existData.length){
                                      return res.status(404).json({
@@ -416,5 +435,234 @@ exports.readLeft = async(req,res) => {
                                 })
                                         }
                                  }
+
+exports.getAppYear = async (req, res) => {
+    try {
+        const year = await getActiveYear(req);
+        res.status(200).json({ success: true, year });
+    } catch (error) {
+        console.error('getAppYear error:', error);
+        res.status(500).json({ success: false, message: error.message || 'Failed to get active year' });
+    }
+};
+
+exports.updateAppYear = async (req, res) => {
+    try {
+        const { year, password } = req.body || {};
+        if (String(password || '').trim() !== '6767') {
+            return res.status(403).json({
+                success: false,
+                message: 'Invalid admin confirmation password'
+            });
+        }
+        const updatedYear = await setActiveYear(year);
+        res.status(200).json({
+            success: true,
+            year: updatedYear,
+            message: `Active year updated to ${updatedYear}`
+        });
+    } catch (error) {
+        console.error('updateAppYear error:', error);
+        res.status(400).json({
+            success: false,
+            message: error.message || 'Failed to update active year'
+        });
+    }
+};
+
+exports.getPouchMatch = async (req, res) => {
+    try {
+        const rawInput = req.body?.batchCodes;
+        let tokens = [];
+        if (Array.isArray(rawInput)) {
+            tokens = rawInput
+                .flatMap((v) => String(v || '').split(/[\s,;]+/))
+                .map((s) => s.trim())
+                .filter(Boolean);
+        } else if (typeof rawInput === 'string') {
+            tokens = rawInput
+                .split(/[\s,;]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+        }
+
+        // Deduplicate tokens (case-insensitive) while preserving order
+        const uniqueTokens = [];
+        const seenTok = new Set();
+        for (const t of tokens) {
+            const low = t.toLowerCase();
+            if (!seenTok.has(low)) {
+                seenTok.add(low);
+                uniqueTokens.push(t);
+            }
+        }
+
+        if (uniqueTokens.length === 0) {
+            return res.status(200).json({
+                success: true,
+                data: [],
+                notFoundCodes: []
+            });
+        }
+
+        const regexes = uniqueTokens.map((t) => new RegExp(escapeRegex(t), 'i'));
+
+        // Query ALL dates across Filling and Dispatch sections
+        const docs = await Data.find({
+            sectionMain: { $in: ['Filling', 'Dispatch'] },
+            'dataList.batch': { $in: regexes }
+        }).sort({ createdAt: 1 });
+
+        const normSpace = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+        // Collect all candidate items that match at least one token
+        const candidateEntries = [];
+        for (const doc of docs) {
+            const section = doc.sectionMain;
+            const dateIso = doc.createdAt ? new Date(doc.createdAt).toISOString() : '';
+            const dateKey = dateIso ? dateIso.substring(0, 10) : '';
+            const dayTime = doc.dayTime || 'Day';
+
+            (doc.dataList || []).forEach((item, idx) => {
+                const rawBatch = String(item.batch || '').trim();
+                if (!rawBatch) return;
+                const batchLow = rawBatch.toLowerCase();
+
+                const isMatch = uniqueTokens.some((tok) => {
+                    const tLow = tok.toLowerCase();
+                    return batchLow === tLow || batchLow.includes(tLow);
+                });
+                if (!isMatch) return;
+
+                candidateEntries.push({
+                    docId: String(doc._id),
+                    itemIdx: idx,
+                    date: dateIso,
+                    dateKey,
+                    dayTime,
+                    section,
+                    buyerName: String(item.buyerName || '').trim(),
+                    productName: String(item.productName || '').trim(),
+                    batch: rawBatch,
+                    batchLow,
+                    container: String(item.container || '').trim(),
+                    packSize: item.packSize ?? '',
+                    pouchFilled: section === 'Filling' ? (Number(item.pouchQuantity) || 0) : null,
+                    pouchWasted: section === 'Filling' ? (Number(item.empty) || 0) : null,
+                    pouchPacked: section === 'Dispatch' ? (Number(item.pouchPacked) || 0) : null,
+                    pouchLeaked: section === 'Dispatch' ? (Number(item.leaked) || 0) : null,
+                    xRay: section === 'Dispatch' ? (Number(item.foreignMatter) || 0) : null,
+                    box: section === 'Dispatch' ? (Number(item.box) || 0) : null
+                });
+            });
+        }
+
+        // For each token: prefer exact case-insensitive batch matches if any exist; otherwise allow partial matches
+        const matchedEntryIds = new Set();
+        const notFoundCodes = [];
+
+        uniqueTokens.forEach((tok) => {
+            const tLow = tok.toLowerCase();
+            const exact = candidateEntries.filter((e) => e.batchLow === tLow);
+            const chosen = exact.length > 0
+                ? exact
+                : candidateEntries.filter((e) => e.batchLow.includes(tLow));
+
+            if (chosen.length === 0) {
+                notFoundCodes.push(tok);
+            } else {
+                chosen.forEach((e) => matchedEntryIds.add(`${e.docId}_${e.itemIdx}`));
+            }
+        });
+
+        const finalEntries = candidateEntries.filter((e) => matchedEntryIds.has(`${e.docId}_${e.itemIdx}`));
+
+        // Group into summary rows by (normalizedBatch, normalizedBuyer, normalizedProduct)
+        const groupMap = new Map();
+
+        finalEntries.forEach((entry) => {
+            const groupKey = `${normSpace(entry.batch)}|||${normSpace(entry.buyerName)}|||${normSpace(entry.productName)}`;
+            if (!groupMap.has(groupKey)) {
+                groupMap.set(groupKey, {
+                    key: groupKey,
+                    buyerName: entry.buyerName,
+                    productName: entry.productName,
+                    batch: entry.batch,
+                    pouchFilled: 0,
+                    pouchWasted: 0,
+                    pouchPacked: 0,
+                    pouchLeaked: 0,
+                    xRay: 0,
+                    difference: 0,
+                    entries: []
+                });
+            }
+
+            const grp = groupMap.get(groupKey);
+            if (entry.section === 'Filling') {
+                grp.pouchFilled += entry.pouchFilled || 0;
+                grp.pouchWasted += entry.pouchWasted || 0;
+            } else if (entry.section === 'Dispatch') {
+                grp.pouchPacked += entry.pouchPacked || 0;
+                grp.pouchLeaked += entry.pouchLeaked || 0;
+                grp.xRay += entry.xRay || 0;
+            }
+
+            grp.entries.push({
+                id: `${entry.docId}_${entry.itemIdx}`,
+                date: entry.date,
+                dateKey: entry.dateKey,
+                dayTime: entry.dayTime,
+                section: entry.section,
+                container: entry.container,
+                packSize: entry.packSize,
+                buyerName: entry.buyerName,
+                productName: entry.productName,
+                batch: entry.batch,
+                pouchFilled: entry.pouchFilled,
+                pouchWasted: entry.pouchWasted,
+                pouchPacked: entry.pouchPacked,
+                pouchLeaked: entry.pouchLeaked,
+                xRay: entry.xRay,
+                box: entry.box
+            });
+        });
+
+        const results = Array.from(groupMap.values()).map((grp) => {
+            // Difference = Pouch Filled - (Pouch Packed + Pouch Leaked + X-Ray)
+            grp.difference = grp.pouchFilled - (grp.pouchPacked + grp.pouchLeaked + grp.xRay);
+            grp.entries.sort((a, b) => {
+                if (a.dateKey !== b.dateKey) return a.dateKey.localeCompare(b.dateKey);
+                if (a.section !== b.section) return a.section === 'Filling' ? -1 : 1;
+                return a.dayTime.localeCompare(b.dayTime);
+            });
+            return grp;
+        });
+
+        // Sort results following the order of user's entered batch codes
+        results.sort((a, b) => {
+            const aLow = a.batch.toLowerCase();
+            const bLow = b.batch.toLowerCase();
+            const idxA = uniqueTokens.findIndex((t) => aLow === t.toLowerCase() || aLow.includes(t.toLowerCase()));
+            const idxB = uniqueTokens.findIndex((t) => bLow === t.toLowerCase() || bLow.includes(t.toLowerCase()));
+            if (idxA !== idxB) return idxA - idxB;
+            const buyComp = a.buyerName.localeCompare(b.buyerName);
+            if (buyComp !== 0) return buyComp;
+            return a.productName.localeCompare(b.productName);
+        });
+
+        res.status(200).json({
+            success: true,
+            data: results,
+            notFoundCodes
+        });
+    } catch (error) {
+        console.error('getPouchMatch error:', error);
+        res.status(500).json({
+            success: false,
+            message: error.message || 'Failed to compute pouch match'
+        });
+    }
+};
      
         

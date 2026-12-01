@@ -55,7 +55,7 @@ const Dispatch = () => {
                 <span className="text-zinc-500 text-xs font-mono">• Outbound Packaging & Cartons</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Dispatch Daily Log: <span className="text-primary">{date.date}-{date.month}-2026</span>
+                Dispatch Daily Log: <span className="text-primary">{date.date}-{date.month}-{date.year || 2026}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Pouches packed, QA rejection wastage (leaked & X-Ray), boxed cartons, and unit labor cost.

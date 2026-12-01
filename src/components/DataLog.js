@@ -15,10 +15,12 @@ const DataLog = () => {
   const [isOpen3, setIsOpen3] = useState(false);
 
   const data = useSelector((state) => state.data);
+  const activeYear = Number(data?.year) || 2026;
+  const febDays = new Date(activeYear, 2, 0).getDate();
 
   const months = [
     { month: "January", days: 31 },
-    { month: "February", days: 28 },
+    { month: "February", days: febDays },
     { month: "March", days: 31 },
     { month: "April", days: 30 },
     { month: "May", days: 31 },

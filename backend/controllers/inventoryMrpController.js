@@ -3094,51 +3094,107 @@ exports.lookupFillingData = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Batch code or product name is required' });
         }
 
-        let query = {
+        const cleanBatch = String(batchCode || '').trim();
+        const cleanProd = String(productName || '').trim().toLowerCase();
+        const cleanBuyer = String(buyerName || '').trim().toLowerCase();
+        const cleanShift = String(shift || '').trim().toLowerCase();
+
+        const baseQuery = {
             sectionMain: { $regex: 'Filling', $options: 'i' }
         };
-
-        if (shift && shift !== 'All') {
-            query.dayTime = shift;
+        if (cleanBatch) {
+            baseQuery['dataList.batch'] = { $regex: `^\\s*${escapeRegex(cleanBatch)}\\s*$`, $options: 'i' };
         }
 
-        const fillingDocs = await Data.find(query).sort({ createdAt: -1 }).limit(100);
-        let match = null;
+        const fillingDocs = await Data.find(baseQuery).sort({ createdAt: -1 }).limit(200);
 
+        const normStr = (v) => String(v || '').trim().toLowerCase();
+
+        // Collect all matching items from Filling logs with match priority scores
+        const candidates = [];
         for (const doc of fillingDocs) {
             if (!doc.dataList || !Array.isArray(doc.dataList)) continue;
+            const docShiftLow = normStr(doc.dayTime || 'Day');
             for (const item of doc.dataList) {
-                const batchMatches = batchCode
-                    ? item.batch && String(item.batch).trim().toLowerCase() === String(batchCode).trim().toLowerCase()
+                const batchMatches = cleanBatch
+                    ? normStr(item.batch) === cleanBatch.toLowerCase()
                     : true;
-                const prodMatches = productName
-                    ? item.productName && item.productName.trim().toLowerCase() === productName.trim().toLowerCase()
-                    : true;
-                const buyerMatches = buyerName
-                    ? item.buyerName && item.buyerName.trim().toLowerCase() === buyerName.trim().toLowerCase()
-                    : true;
+                if (!batchMatches) continue;
 
-                if (batchMatches && (prodMatches || !productName)) {
-                    const packSizeG = Number(item.packSize) || 250;
-                    const lossPouches = (Number(item.pouchLoss) || 0) + (Number(item.leaked) || 0);
-                    const wastageKg = parseFloat(((lossPouches * packSizeG) / 1000).toFixed(3));
+                const prodMatches = cleanProd ? normStr(item.productName) === cleanProd : false;
+                const buyerMatches = cleanBuyer ? normStr(item.buyerName) === cleanBuyer : false;
+                const shiftMatches = cleanShift && cleanShift !== 'all' ? docShiftLow === cleanShift : true;
 
-                    match = {
-                        date: doc.createdAt,
-                        shift: doc.dayTime,
-                        batchCode: item.batch || batchCode,
-                        buyerName: item.buyerName || buyerName || '',
-                        productName: item.productName || productName || '',
-                        pouchesFilled: Number(item.filled) || 0,
-                        packSizeG: packSizeG,
-                        pouchLoss: Number(item.pouchLoss) || 0,
-                        leaked: Number(item.leaked) || 0,
-                        wastageKg: wastageKg
-                    };
-                    break;
-                }
+                let score = 0;
+                if (prodMatches) score += 8;
+                if (buyerMatches) score += 4;
+                if (shiftMatches) score += 2;
+
+                candidates.push({
+                    doc,
+                    item,
+                    score,
+                    prodMatches,
+                    buyerMatches,
+                    shiftMatches
+                });
             }
-            if (match) break;
+        }
+
+        let match = null;
+        if (candidates.length > 0) {
+            // Pick highest-scoring group (prefer exact product + buyer + shift, fall back to batch match)
+            candidates.sort((a, b) => {
+                if (b.score !== a.score) return b.score - a.score;
+                return new Date(b.doc.createdAt) - new Date(a.doc.createdAt);
+            });
+
+            const best = candidates[0];
+            const bestProdLow = normStr(best.item.productName);
+            const bestBuyerLow = normStr(best.item.buyerName);
+            const bestShiftLow = normStr(best.doc.dayTime || 'Day');
+
+            // Aggregate if the same batch + product + shift has multiple filling rows
+            const matchingRows = candidates.filter(
+                (c) =>
+                    normStr(c.item.productName) === bestProdLow &&
+                    normStr(c.item.buyerName) === bestBuyerLow &&
+                    normStr(c.doc.dayTime || 'Day') === bestShiftLow
+            );
+
+            const totalPouchesProduced = matchingRows.reduce(
+                (sum, c) => sum + (Number(c.item.pouchQuantity) || 0),
+                0
+            );
+            const totalFilledWastageKg = parseFloat(
+                matchingRows
+                    .reduce((sum, c) => sum + (Number(c.item.filled) || 0), 0)
+                    .toFixed(4)
+            );
+            const totalEmptyWaste = matchingRows.reduce(
+                (sum, c) => sum + (Number(c.item.empty) || 0),
+                0
+            );
+
+            const rawPackSize = Number(best.item.packSize) || 0;
+            const packSizeG =
+                rawPackSize > 0
+                    ? rawPackSize <= 5
+                        ? Math.round(rawPackSize * 1000)
+                        : Math.round(rawPackSize)
+                    : 250;
+
+            match = {
+                date: best.doc.createdAt,
+                shift: best.doc.dayTime || 'Day',
+                batchCode: best.item.batch || cleanBatch,
+                buyerName: best.item.buyerName || buyerName || '',
+                productName: best.item.productName || productName || '',
+                pouchesFilled: totalPouchesProduced,
+                packSizeG,
+                emptyPouchWaste: totalEmptyWaste,
+                wastageKg: totalFilledWastageKg
+            };
         }
 
         res.status(200).json({
@@ -3254,6 +3310,45 @@ exports.getKitchenVariances = async (req, res) => {
         const records = await KitchenVariance.find(query).sort({ productionDate: -1, createdAt: -1 });
         res.status(200).json({ success: true, count: records.length, data: records });
     } catch (err) {
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.getBatchSuggestions = async (req, res) => {
+    try {
+        const fillingDocs = await Data.find({ sectionMain: 'Filling' })
+            .sort({ createdAt: -1 })
+            .limit(150)
+            .lean();
+
+        const seen = new Set();
+        const suggestions = [];
+
+        for (const doc of fillingDocs) {
+            const dateIso = doc.createdAt ? new Date(doc.createdAt).toISOString().slice(0, 10) : '';
+            const shift = doc.dayTime || 'Day';
+            for (const item of (doc.dataList || [])) {
+                const rawBatch = String(item.batch || '').trim();
+                if (!rawBatch) continue;
+                const dedupeKey = `${rawBatch.toLowerCase()}__${(item.productName || '').trim().toLowerCase()}__${shift.toLowerCase()}`;
+                if (seen.has(dedupeKey)) continue;
+                seen.add(dedupeKey);
+
+                suggestions.push({
+                    batchCode: rawBatch,
+                    buyerName: String(item.buyerName || '').trim(),
+                    productName: String(item.productName || '').trim(),
+                    shift,
+                    date: dateIso,
+                    pouchesFilled: Number(item.pouchQuantity) || 0,
+                    packSize: item.packSize || ''
+                });
+            }
+        }
+
+        res.status(200).json({ success: true, data: suggestions });
+    } catch (err) {
+        console.error('getBatchSuggestions error:', err);
         res.status(500).json({ success: false, message: err.message });
     }
 };

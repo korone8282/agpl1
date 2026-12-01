@@ -224,6 +224,7 @@ const filterMenuClass = "w-[280px] p-3 bg-[#0d0d0d] border border-white/15 round
 
 const Costing = () => {
   const { userinfo } = useSelector(state => state.auth);
+  const activeYear = useSelector(state => state.data?.year) || 2026;
 
   const [data, setData] = useState([]);
   const [month, setmonth] = useState(new Date().getMonth() + 1);
@@ -257,7 +258,7 @@ const Costing = () => {
     }
 
     getData();
-  }, [month, userinfo.token]);
+  }, [month, userinfo.token, activeYear]);
 
   const allRows = useMemo(() => buildCostingRows(data), [data]);
 
@@ -347,7 +348,7 @@ const Costing = () => {
                 <span className="text-zinc-500 text-xs font-mono">• Shift Costing & Yield Variance</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Costing Ledger: <span className="text-primary">{months[month - 1].month}</span>
+                Costing Ledger: <span className="text-primary">{months[month - 1].month} {activeYear}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Cross-shift labor allocation, material variance, packaging cost per pouch, and dispatch tracking.

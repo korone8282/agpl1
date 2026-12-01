@@ -14,6 +14,7 @@ import PageTransition from '../PageTransition';
 
 const KitchenGraph = () => {
   const { userinfo } = useSelector((state) => state.auth);
+  const activeYear = useSelector((state) => state.data?.year) || 2026;
 
   const [month, setmonth] = useState(new Date().getMonth() + 1);
   const [loading, setLoading] = useState(1);
@@ -79,7 +80,7 @@ const KitchenGraph = () => {
     }
 
     getData();
-  }, [userinfo.token, month]);
+  }, [userinfo.token, month, activeYear]);
 
   return (
     <PageTransition>
@@ -95,7 +96,7 @@ const KitchenGraph = () => {
                 <span className="text-zinc-500 text-xs font-mono">• Cooking & Yield Dynamics</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Kitchen Yield Trend: <span className="text-primary">{months[month - 1].month}</span>
+                Kitchen Yield Trend: <span className="text-primary">{months[month - 1].month} {activeYear}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Correlation between daily batch yield (kg) and cooking labor cost per kilogram.

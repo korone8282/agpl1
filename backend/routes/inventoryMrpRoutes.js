@@ -33,6 +33,7 @@ const {
     createKitchenVariance,
     getKitchenVariances,
     lookupFillingData,
+    getBatchSuggestions,
     createBuyerOrder,
     getBuyerOrders,
     updateBuyerOrder,
@@ -136,5 +137,6 @@ router.route('/kitchen-variance')
     .post(createKitchenVariance);
 
 router.get('/filling-lookup', lookupFillingData);
+router.get('/batch-suggestions', getBatchSuggestions);
 
 module.exports = router;

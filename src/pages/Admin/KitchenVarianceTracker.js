@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Scale,
   PlusCircle,
@@ -14,7 +14,8 @@ import {
   Sparkles,
   Trash2,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  X
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { apiConnector } from '../../redux/Utils/apiConnector';
@@ -29,6 +30,17 @@ const format3Decimals = (val) => {
   return num.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 3 });
 };
 
+const BATCH_MONTH_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
+const BATCH_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+const buildAgBatchCode = (dateObj) => {
+  if (!dateObj || isNaN(dateObj.getTime())) return '';
+  const yy = String(dateObj.getFullYear()).slice(-2);
+  const mLetter = BATCH_MONTH_LETTERS[dateObj.getMonth()] || 'A';
+  const dd = String(dateObj.getDate()).padStart(2, '0');
+  return `AG${yy}${mLetter}${dd}`;
+};
+
 const KitchenVarianceTracker = () => {
   const navigate = useNavigate();
 
@@ -36,9 +48,14 @@ const KitchenVarianceTracker = () => {
   const [issues, setIssues] = useState([]);
   const [recipes, setRecipes] = useState([]);
   const [records, setRecords] = useState([]);
+  const [dbBatchSuggestions, setDbBatchSuggestions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [fetchingFilling, setFetchingFilling] = useState({});
+
+  // Batch Code Autocomplete Popover State
+  const [activeBatchRowIdx, setActiveBatchRowIdx] = useState(null);
+  const [batchPopoverPos, setBatchPopoverPos] = useState({ top: 0, left: 0, width: 280 });
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
@@ -48,6 +65,9 @@ const KitchenVarianceTracker = () => {
   // Form State
   const [selectedIssueNumber, setSelectedIssueNumber] = useState('');
   const [selectedIssue, setSelectedIssue] = useState(null);
+  const [issueSearchQuery, setIssueSearchQuery] = useState('');
+  const [issueDropdownOpen, setIssueDropdownOpen] = useState(false);
+  const issueDropdownRef = useRef(null);
   const [buyerName, setBuyerName] = useState('');
   const [productName, setProductName] = useState('');
   const [productionDate, setProductionDate] = useState(new Date().toISOString().split('T')[0]);
@@ -76,18 +96,73 @@ const KitchenVarianceTracker = () => {
     fetchInitialData();
   }, []);
 
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (issueDropdownRef.current && !issueDropdownRef.current.contains(event.target)) {
+        setIssueDropdownOpen(false);
+      }
+    };
+    if (issueDropdownOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('touchstart', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
+  }, [issueDropdownOpen]);
+
+  const isIssueWithinLast3Days = (iss) => {
+    const rawDate = iss?.issueDate || iss?.createdAt;
+    if (!rawDate) return false;
+    const d = new Date(rawDate);
+    if (isNaN(d.getTime())) return false;
+    const cutoff = new Date();
+    cutoff.setHours(0, 0, 0, 0);
+    cutoff.setDate(cutoff.getDate() - 2); // Today + previous 2 days = last 3 days
+    return d >= cutoff;
+  };
+
+  const formatIssueDateShort = (iss) => {
+    const rawDate = iss?.issueDate || iss?.createdAt;
+    if (!rawDate) return '';
+    const d = new Date(rawDate);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
+
+  const trimmedIssueQuery = issueSearchQuery.trim().toLowerCase();
+  const displayedIssues = trimmedIssueQuery
+    ? issues.filter((iss) => {
+        const num = (iss.issueNumber || '').toLowerCase();
+        const buyer = (iss.buyerName || '').toLowerCase();
+        const prod = (iss.productName || '').toLowerCase();
+        const dt = formatIssueDateShort(iss).toLowerCase();
+        const rawIso = iss.issueDate ? String(iss.issueDate).slice(0, 10) : '';
+        return (
+          num.includes(trimmedIssueQuery) ||
+          buyer.includes(trimmedIssueQuery) ||
+          prod.includes(trimmedIssueQuery) ||
+          dt.includes(trimmedIssueQuery) ||
+          rawIso.includes(trimmedIssueQuery)
+        );
+      })
+    : issues.filter(isIssueWithinLast3Days);
+
   const fetchInitialData = async () => {
     try {
       setLoading(true);
-      const [issuesRes, recipesRes, varianceRes] = await Promise.all([
+      const [issuesRes, recipesRes, varianceRes, batchSugRes] = await Promise.all([
         apiConnector(`${INVENTORY_MRP_URL}/material-issues`, 'GET'),
         apiConnector(`${INVENTORY_MRP_URL}/recipes`, 'GET'),
-        apiConnector(`${INVENTORY_MRP_URL}/kitchen-variance`, 'GET')
+        apiConnector(`${INVENTORY_MRP_URL}/kitchen-variance`, 'GET'),
+        apiConnector(`${INVENTORY_MRP_URL}/batch-suggestions`, 'GET').catch(() => ({ data: { success: false, data: [] } }))
       ]);
 
       if (issuesRes.data?.success) setIssues(issuesRes.data.data);
       if (recipesRes.data?.success) setRecipes(recipesRes.data.data);
       if (varianceRes.data?.success) setRecords(varianceRes.data.data);
+      if (batchSugRes.data?.success) setDbBatchSuggestions(batchSugRes.data.data || []);
     } catch (err) {
       console.error(err);
       toast.error('Failed to load initial variance tracking data');
@@ -96,9 +171,161 @@ const KitchenVarianceTracker = () => {
     }
   };
 
+  const openBatchSuggestionsForRow = (idx, inputEl) => {
+    if (inputEl && typeof window !== 'undefined') {
+      const rect = inputEl.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const popWidth = Math.min(310, vw - 24);
+      const popMaxHeight = 250;
+      const left = Math.max(12, Math.min(rect.left, vw - popWidth - 12));
+      const spaceBelow = vh - rect.bottom - 16;
+      const top =
+        spaceBelow >= 170 || spaceBelow >= rect.top
+          ? rect.bottom + 6
+          : Math.max(64, rect.top - popMaxHeight - 6);
+      setBatchPopoverPos({ top, left, width: popWidth });
+    }
+    setActiveBatchRowIdx(idx);
+  };
+
+  const getBatchSuggestionsForQuery = (rawQuery) => {
+    const q = String(rawQuery || '').trim().toUpperCase();
+    const list = [];
+    const seenCodes = new Set();
+
+    const addItem = (item) => {
+      const key = `${item.batchCode.toUpperCase()}__${(item.productName || '').toLowerCase()}__${(item.shift || '').toLowerCase()}`;
+      if (seenCodes.has(key)) return;
+      seenCodes.add(key);
+      list.push(item);
+    };
+
+    const currProdLow = (productName || '').trim().toLowerCase();
+    const currBuyerLow = (buyerName || '').trim().toLowerCase();
+
+    // 1. Live Filling Log batches from DB (prioritize same product / buyer first)
+    const matchingDb = (dbBatchSuggestions || [])
+      .filter((s) => {
+        if (!q) return true;
+        return (
+          s.batchCode.toUpperCase().includes(q) ||
+          (s.productName || '').toUpperCase().includes(q) ||
+          (s.date || '').includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aMatch =
+          (currProdLow && (a.productName || '').toLowerCase() === currProdLow ? 2 : 0) +
+          (currBuyerLow && (a.buyerName || '').toLowerCase() === currBuyerLow ? 1 : 0);
+        const bMatch =
+          (currProdLow && (b.productName || '').toLowerCase() === currProdLow ? 2 : 0) +
+          (currBuyerLow && (b.buyerName || '').toLowerCase() === currBuyerLow ? 1 : 0);
+        if (bMatch !== aMatch) return bMatch - aMatch;
+        return (b.date || '').localeCompare(a.date || '');
+      });
+
+    matchingDb.slice(0, 12).forEach((s) => {
+      addItem({
+        batchCode: s.batchCode,
+        source: 'FILLING',
+        subtitle: `${s.productName || 'Filling'}${s.buyerName ? ` (${s.buyerName})` : ''}`,
+        meta: `${s.shift || 'Day'} • ${s.date || ''}`,
+        shift: s.shift || ''
+      });
+    });
+
+    // 2. Smart Date-Based AG{YY}{MonthLetter}{DD} codes (Selected Production Date, Today, and past 7 days)
+    const dateCandidates = [];
+    if (productionDate) {
+      const [py, pm, pd] = productionDate.split('-').map(Number);
+      if (py && pm && pd) {
+        const prodDt = new Date(py, pm - 1, pd);
+        dateCandidates.push({
+          dateObj: prodDt,
+          label: `Production Date (${String(pd).padStart(2, '0')} ${BATCH_MONTH_NAMES[pm - 1]} ${py})`
+        });
+      }
+    }
+
+    const today = new Date();
+    for (let offset = 0; offset < 8; offset++) {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+      const tag =
+        offset === 0
+          ? 'Today'
+          : offset === 1
+          ? 'Yesterday'
+          : `${offset} days ago`;
+      dateCandidates.push({
+        dateObj: d,
+        label: `${tag} (${String(d.getDate()).padStart(2, '0')} ${BATCH_MONTH_NAMES[d.getMonth()]} ${d.getFullYear()})`
+      });
+    }
+
+    // Also if user typed a prefix like "AG26L" or "AG26K0", generate matching days for that month
+    const prefixMatch = q.match(/^AG(\d{2})([A-L])(\d{0,2})$/);
+    if (prefixMatch) {
+      const yrFull = 2000 + Number(prefixMatch[1]);
+      const mIdx = BATCH_MONTH_LETTERS.indexOf(prefixMatch[2]);
+      const dayPrefix = prefixMatch[3] || '';
+      if (mIdx >= 0) {
+        const daysInMon = new Date(yrFull, mIdx + 1, 0).getDate();
+        for (let day = 1; day <= daysInMon; day++) {
+          const dd = String(day).padStart(2, '0');
+          if (!dayPrefix || dd.startsWith(dayPrefix)) {
+            dateCandidates.push({
+              dateObj: new Date(yrFull, mIdx, day),
+              label: `${dd} ${BATCH_MONTH_NAMES[mIdx]} ${yrFull}`
+            });
+          }
+        }
+      }
+    }
+
+    const seenDateCodes = new Set(list.map((i) => i.batchCode.toUpperCase()));
+    dateCandidates.forEach(({ dateObj, label }) => {
+      const code = buildAgBatchCode(dateObj);
+      if (!code || seenDateCodes.has(code)) return;
+      if (q && !code.includes(q)) return;
+      seenDateCodes.add(code);
+      addItem({
+        batchCode: code,
+        source: 'PATTERN',
+        subtitle: label,
+        meta: `AG + ${String(dateObj.getFullYear()).slice(-2)} + ${BATCH_MONTH_LETTERS[dateObj.getMonth()]}(${BATCH_MONTH_NAMES[dateObj.getMonth()]}) + ${String(dateObj.getDate()).padStart(2, '0')}`,
+        shift: ''
+      });
+    });
+
+    return list.slice(0, 14);
+  };
+
+  const handlePickBatchSuggestion = (rowIdx, suggestion) => {
+    if (rowIdx === null || rowIdx === undefined || !suggestion) return;
+    const updated = [...batchRows];
+    if (!updated[rowIdx]) return;
+    const row = updated[rowIdx];
+    const nextCode = suggestion.batchCode;
+    row.batchCode = nextCode;
+    if (suggestion.shift && (suggestion.shift === 'Day' || suggestion.shift === 'Night')) {
+      row.shift = suggestion.shift;
+    }
+    if (row.synced || row.needsResync || row.syncedBatchCode) {
+      const matchesLastSynced =
+        row.syncedBatchCode && nextCode.trim().toLowerCase() === row.syncedBatchCode;
+      row.synced = Boolean(matchesLastSynced);
+      row.needsResync = !matchesLastSynced;
+    }
+    setBatchRows(updated);
+    setActiveBatchRowIdx(null);
+  };
+
   // When an Issue Number is chosen
   const handleSelectIssue = (issueNum) => {
     setSelectedIssueNumber(issueNum);
+    setIssueSearchQuery(issueNum || '');
+    setIssueDropdownOpen(false);
     if (!issueNum) {
       setSelectedIssue(null);
       setBuyerName('');
@@ -168,12 +395,21 @@ const KitchenVarianceTracker = () => {
       if (res.data?.success && res.data.found) {
         const fillData = res.data.data;
         const updated = [...batchRows];
-        updated[idx].pouchesFilled = fillData.pouchesFilled || updated[idx].pouchesFilled;
+        updated[idx].pouchesFilled =
+          fillData.pouchesFilled !== undefined ? fillData.pouchesFilled : updated[idx].pouchesFilled;
         if (fillData.packSizeG) updated[idx].packSizeG = fillData.packSizeG;
-        updated[idx].wastageKg = fillData.wastageKg || updated[idx].wastageKg;
+        updated[idx].wastageKg =
+          fillData.wastageKg !== undefined ? fillData.wastageKg : updated[idx].wastageKg;
+        if (fillData.shift && (fillData.shift === 'Day' || fillData.shift === 'Night')) {
+          updated[idx].shift = fillData.shift;
+        }
         updated[idx].synced = true;
+        updated[idx].needsResync = false;
+        updated[idx].syncedBatchCode = row.batchCode.trim().toLowerCase();
         setBatchRows(updated);
-        toast.success(`Found filling data for batch ${row.batchCode}! Synced ${fillData.pouchesFilled} pouches.`);
+        toast.success(
+          `Synced batch ${row.batchCode}: ${fillData.pouchesFilled} pouches produced, ${fillData.wastageKg} kg filled wastage.`
+        );
       } else {
         toast.info(`No filling record found for batch "${row.batchCode}". Enter values manually.`);
       }
@@ -212,7 +448,14 @@ const KitchenVarianceTracker = () => {
   // Update batch row field
   const handleRowChange = (idx, field, value) => {
     const updated = [...batchRows];
-    updated[idx][field] = value;
+    const row = updated[idx];
+    row[field] = value;
+    if (field === 'batchCode' && (row.synced || row.needsResync || row.syncedBatchCode)) {
+      const matchesLastSynced =
+        row.syncedBatchCode && String(value || '').trim().toLowerCase() === row.syncedBatchCode;
+      row.synced = Boolean(matchesLastSynced);
+      row.needsResync = !matchesLastSynced;
+    }
     setBatchRows(updated);
   };
 
@@ -362,6 +605,8 @@ const KitchenVarianceTracker = () => {
         // Reset form
         setSelectedIssueNumber('');
         setSelectedIssue(null);
+        setIssueSearchQuery('');
+        setIssueDropdownOpen(false);
         setBuyerName('');
         setProductName('');
         setIssuedQuantityKg(0);
@@ -441,24 +686,129 @@ const KitchenVarianceTracker = () => {
             </span>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div>
+              <div ref={issueDropdownRef} className="relative">
                 <label className="block text-xs font-medium text-gray-300 mb-1">
                   Select Store Issue Number *
                 </label>
-                <select
-                  required
-                  value={selectedIssueNumber}
-                  onChange={(e) => handleSelectIssue(e.target.value)}
-                  className="w-full bg-black border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-primary"
-                >
-                  <option value="">-- Choose Store Issue --</option>
-                  {issues.map((iss) => (
-                    <option key={iss._id} value={iss.issueNumber}>
-                      {iss.issueNumber} ({iss.buyerName || 'General'} - {iss.productName || 'Recipe'}) [
-                      {format3Decimals(iss.totalIssuedKg || 0)} kg]
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    required
+                    value={issueDropdownOpen ? issueSearchQuery : selectedIssueNumber || issueSearchQuery}
+                    onFocus={() => {
+                      setIssueDropdownOpen(true);
+                      if (selectedIssueNumber && issueSearchQuery === selectedIssueNumber) {
+                        setIssueSearchQuery('');
+                      }
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setIssueSearchQuery(val);
+                      setIssueDropdownOpen(true);
+                      if (!val.trim() && selectedIssueNumber) {
+                        handleSelectIssue('');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setIssueDropdownOpen(false);
+                        setIssueSearchQuery(selectedIssueNumber || '');
+                      } else if (e.key === 'Enter' && issueDropdownOpen && displayedIssues.length > 0) {
+                        e.preventDefault();
+                        handleSelectIssue(displayedIssues[0].issueNumber);
+                      }
+                    }}
+                    placeholder="Last 3 days / Search all..."
+                    className="w-full bg-black border border-white/10 rounded-xl pl-8 pr-14 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-primary"
+                  />
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                    {(selectedIssueNumber || issueSearchQuery) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectIssue('');
+                          setIssueSearchQuery('');
+                          setIssueDropdownOpen(true);
+                        }}
+                        title="Clear selected issue"
+                        className="p-0.5 text-gray-400 hover:text-white rounded"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIssueDropdownOpen((prev) => !prev)}
+                      className="p-0.5 text-gray-400 hover:text-white rounded"
+                      title="Toggle store issue list"
+                    >
+                      {issueDropdownOpen ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {issueDropdownOpen && (
+                  <div className="absolute left-0 right-0 sm:w-[340px] mt-1.5 z-50 bg-[#111115] border border-white/20 rounded-xl shadow-2xl overflow-hidden">
+                    <div className="px-3 py-1.5 bg-white/5 border-b border-white/10 flex items-center justify-between text-[10px] font-mono">
+                      <span className={trimmedIssueQuery ? 'text-cyan-300' : 'text-primary'}>
+                        {trimmedIssueQuery
+                          ? `All Issues Search (${displayedIssues.length})`
+                          : `Last 3 Days (${displayedIssues.length})`}
+                      </span>
+                      <span className="text-gray-400">
+                        {trimmedIssueQuery ? 'Searching full history' : 'Type to search older'}
+                      </span>
+                    </div>
+
+                    <div className="max-h-60 overflow-y-auto divide-y divide-white/5">
+                      {displayedIssues.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-[11px] text-gray-400">
+                          {trimmedIssueQuery
+                            ? `No store issues found matching "${issueSearchQuery}"`
+                            : 'No store issues in the last 3 days. Type an issue #, buyer, or product to search older issues.'}
+                        </div>
+                      ) : (
+                        displayedIssues.map((iss) => {
+                          const isSelected = iss.issueNumber === selectedIssueNumber;
+                          return (
+                            <button
+                              key={iss._id}
+                              type="button"
+                              onClick={() => handleSelectIssue(iss.issueNumber)}
+                              className={`w-full text-left px-3 py-2 text-xs transition-colors flex flex-col gap-0.5 ${
+                                isSelected
+                                  ? 'bg-primary/15 text-primary'
+                                  : 'hover:bg-white/10 text-gray-200'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono font-bold text-white truncate">
+                                  {iss.issueNumber}
+                                </span>
+                                <span className="text-[10px] font-mono text-gray-400 shrink-0">
+                                  {formatIssueDateShort(iss)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-gray-400">
+                                <span className="truncate">
+                                  {iss.buyerName || 'General'} — {iss.productName || 'Recipe'}
+                                </span>
+                                <span className="font-mono text-primary font-semibold shrink-0">
+                                  {format3Decimals(iss.totalIssuedKg || 0)} kg
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -581,10 +931,26 @@ const KitchenVarianceTracker = () => {
                           <input
                             type="text"
                             required
-                            placeholder="e.g. B-01"
+                            autoComplete="off"
+                            placeholder={`e.g. ${buildAgBatchCode(new Date())}`}
                             value={row.batchCode}
-                            onChange={(e) => handleRowChange(idx, 'batchCode', e.target.value)}
-                            className="w-24 bg-black border border-white/10 rounded-lg px-2.5 py-1 text-xs text-white font-mono font-bold focus:outline-none focus:border-primary"
+                            onFocus={(e) => openBatchSuggestionsForRow(idx, e.currentTarget)}
+                            onChange={(e) => {
+                              handleRowChange(idx, 'batchCode', e.target.value);
+                              openBatchSuggestionsForRow(idx, e.currentTarget);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                setActiveBatchRowIdx(null);
+                              } else if (e.key === 'Enter' && activeBatchRowIdx === idx) {
+                                const sugList = getBatchSuggestionsForQuery(row.batchCode);
+                                if (sugList.length > 0) {
+                                  e.preventDefault();
+                                  handlePickBatchSuggestion(idx, sugList[0]);
+                                }
+                              }
+                            }}
+                            className="w-28 bg-black border border-white/10 rounded-lg px-2.5 py-1 text-xs text-white font-mono font-bold uppercase focus:outline-none focus:border-primary"
                           />
                         </td>
 
@@ -606,12 +972,24 @@ const KitchenVarianceTracker = () => {
                             onClick={() => fetchFillingDataForRow(idx)}
                             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
                               row.synced
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30'
+                                : row.needsResync
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'
                                 : 'bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30'
                             }`}
                           >
-                            <Sparkles className="w-3 h-3" />
-                            {fetchingFilling[idx] ? 'Fetching...' : row.synced ? 'Synced' : 'Fetch Log'}
+                            {row.needsResync ? (
+                              <RefreshCw className="w-3 h-3" />
+                            ) : (
+                              <Sparkles className="w-3 h-3" />
+                            )}
+                            {fetchingFilling[idx]
+                              ? 'Fetching...'
+                              : row.synced
+                              ? 'Synced'
+                              : row.needsResync
+                              ? 'Re-sync'
+                              : 'Fetch Log'}
                           </button>
                         </td>
 
@@ -1061,6 +1439,71 @@ const KitchenVarianceTracker = () => {
           </div>
         )}
       </div>
+
+      {/* Floating Batch Code Autocomplete Popover (AG{YY}{MonthLetter}{DD} + Live Filling Logs) */}
+      {activeBatchRowIdx !== null && batchRows[activeBatchRowIdx] && (() => {
+        const currentVal = batchRows[activeBatchRowIdx].batchCode || '';
+        const suggestions = getBatchSuggestionsForQuery(currentVal);
+        if (suggestions.length === 0) return null;
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setActiveBatchRowIdx(null)}
+            />
+            <div
+              style={{
+                top: `${batchPopoverPos.top}px`,
+                left: `${batchPopoverPos.left}px`,
+                width: `${batchPopoverPos.width}px`
+              }}
+              className="fixed z-50 bg-[#121216] border border-white/20 rounded-xl shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-3 py-1.5 bg-white/5 border-b border-white/10 flex items-center justify-between text-[10px] font-mono">
+                <span className="text-primary font-semibold">Batch Code Suggestions</span>
+                <span className="text-gray-400">AG + YY + Month(A-L) + DD</span>
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-white/5">
+                {suggestions.map((sug, sIdx) => (
+                  <button
+                    key={`${sug.batchCode}_${sIdx}`}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handlePickBatchSuggestion(activeBatchRowIdx, sug);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-white/10 transition-colors flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-xs font-bold text-white">
+                          {sug.batchCode}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded text-[9px] font-mono border ${
+                            sug.source === 'FILLING'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : 'bg-primary/15 text-primary border-primary/30'
+                          }`}
+                        >
+                          {sug.source === 'FILLING' ? 'Filling Log' : 'Date Code'}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-gray-400 truncate mt-0.5">
+                        {sug.subtitle}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono text-gray-500 shrink-0">
+                      {sug.meta}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 };

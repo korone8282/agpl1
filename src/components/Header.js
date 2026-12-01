@@ -1,26 +1,102 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useSelector } from 'react-redux';
+import { createPortal } from 'react-dom';
+import { useSelector, useDispatch } from 'react-redux';
 import ProfileMenu from './ProfileMenu';
-import { Settings, Home, SquareSigma, Bot } from "lucide-react";
+import { Settings, Home, SquareSigma, Bot, CalendarCog, Lock, X, ShieldCheck } from "lucide-react";
 import { format } from "date-fns";
 import { useNavigate, Link } from 'react-router-dom';
 import { Calculator } from './Calculator';
 import { AiAssistant } from './AiAssistant';
-import { BASE_URL } from '../redux/Utils/constants';
+import { BASE_URL, DATA_URL } from '../redux/Utils/constants';
 import { apiConnector } from '../redux/Utils/apiConnector';
+import { setYear } from '../redux/Slices/dateSlice';
+import { toast } from 'react-toastify';
 
 const Header = () => {
 
   const [showCalculator, setShowCalculator] = useState(0);
   const [showAiAssistant, setShowAiAssistant] = useState(false);
+  const [showYearModal, setShowYearModal] = useState(false);
+  const [yearInput, setYearInput] = useState(2026);
+  const [yearPassword, setYearPassword] = useState('');
+  const [savingYear, setSavingYear] = useState(false);
   const [profileOpen, setProfileOpen] = useState(0);
   const [backendActive, setBackendActive] = useState(null);
   const [isPinging, setIsPinging] = useState(false);
   const profileMenuRef = useRef(null);
 
   const navigate = useNavigate();
+  const dispatch = useDispatch();
 
   const {userinfo} = useSelector(state=>state.auth);
+  const activeYear = useSelector(state => state.data?.year) || 2026;
+  const isAdmin = Boolean(userinfo?.isAdmin);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function syncActiveYear() {
+      try {
+        const res = await apiConnector(`${DATA_URL}/app-year`, 'GET');
+        const serverYear = Number(res?.data?.year);
+        if (!cancelled && Number.isInteger(serverYear) && serverYear >= 2000 && serverYear <= 2100) {
+          dispatch(setYear(serverYear));
+        }
+      } catch (err) {
+        // Keep cached year if backend is waking up
+      }
+    }
+    syncActiveYear();
+    return () => {
+      cancelled = true;
+    };
+  }, [dispatch, userinfo?.token]);
+
+  const handleOpenYearModal = () => {
+    if (!isAdmin) return;
+    setYearInput(activeYear);
+    setYearPassword('');
+    setShowYearModal(true);
+    setShowAiAssistant(false);
+    setShowCalculator(0);
+    setProfileOpen(0);
+  };
+
+  const handleSaveYear = async (e) => {
+    e.preventDefault();
+    if (!isAdmin) {
+      toast.error('Admin access required');
+      return;
+    }
+    const parsedYear = Number(yearInput);
+    if (!Number.isInteger(parsedYear) || parsedYear < 2000 || parsedYear > 2100) {
+      toast.error('Please enter a valid 4-digit year (2000 - 2100)');
+      return;
+    }
+    if (String(yearPassword).trim() !== '6767') {
+      toast.error('Incorrect admin password');
+      return;
+    }
+    try {
+      setSavingYear(true);
+      const res = await apiConnector(
+        `${DATA_URL}/app-year`,
+        'PUT',
+        { year: parsedYear, password: String(yearPassword).trim() },
+        { Authorization: `Bearer ${userinfo?.token}` }
+      );
+      if (res?.data?.success) {
+        const confirmedYear = Number(res.data.year) || parsedYear;
+        dispatch(setYear(confirmedYear));
+        toast.success(`Global ERP year switched to ${confirmedYear}`);
+        setShowYearModal(false);
+        setYearPassword('');
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Failed to update year');
+    } finally {
+      setSavingYear(false);
+    }
+  };
 
   const checkBackendHealth = async () => {
     try {
@@ -71,8 +147,8 @@ const Header = () => {
     };
   }, [profileOpen]);
 
-  return ( 
- 
+  return (
+        <>
         <header className="w-full px-4 sm:px-8 py-3.5 bg-black/90 backdrop-blur-xl border-b border-white/10 sticky top-0 z-50">
           <div className="flex flex-col sm:flex-row gap-4 items-center justify-between max-w-full">
             <div className="flex items-center space-x-4 cursor-pointer group" onClick={() => navigate("/")}>
@@ -142,6 +218,7 @@ const Header = () => {
                       onClick={() => {
                         setShowAiAssistant(!showAiAssistant);
                         setShowCalculator(0);
+                        setShowYearModal(false);
                         setProfileOpen(0);
                       }}
                     >
@@ -151,6 +228,31 @@ const Header = () => {
                         <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-primary"></span>
                       </span>
                     </button>
+
+                    {isAdmin && (
+                      <button
+                        title={`Set Active Year (Current: ${activeYear}) • Admin Only`}
+                        className={`px-2.5 py-2 rounded-xl border transition-all flex items-center gap-1.5 group ${
+                          showYearModal
+                            ? "bg-primary text-black border-primary shadow-lg shadow-primary/20"
+                            : "bg-white/5 border-white/10 text-zinc-300 hover:text-white hover:bg-white/10 hover:border-amber-400/50"
+                        }`}
+                        onClick={handleOpenYearModal}
+                      >
+                        <CalendarCog
+                          className={`w-4 h-4 ${
+                            showYearModal ? "text-black" : "text-amber-400 group-hover:scale-110 transition-transform"
+                          }`}
+                        />
+                        <span
+                          className={`text-xs font-mono font-bold ${
+                            showYearModal ? "text-black" : "text-amber-300"
+                          }`}
+                        >
+                          {activeYear}
+                        </span>
+                      </button>
+                    )}
 
                     <button
                       title="Calculator"
@@ -162,6 +264,7 @@ const Header = () => {
                       onClick={() => {
                         setShowCalculator(!showCalculator);
                         setShowAiAssistant(false);
+                        setShowYearModal(false);
                         setProfileOpen(0);
                       }}
                     >
@@ -216,6 +319,115 @@ const Header = () => {
           {showCalculator ? <Calculator /> : null}
           <AiAssistant isOpen={showAiAssistant} onClose={() => setShowAiAssistant(false)} />
         </header>
+
+        {/* Admin-Only Global Year Switcher Modal (Portaled to document.body for true viewport centering) */}
+        {showYearModal && isAdmin && typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+              onClick={() => setShowYearModal(false)}
+            >
+              <div
+                className="bg-[#0e0e11] border border-white/15 rounded-2xl w-full max-w-sm p-6 shadow-2xl space-y-5 text-white"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between border-b border-white/10 pb-3.5">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <CalendarCog className="w-5 h-5 text-primary" />
+                      <h3 className="text-base font-bold text-white">Set Global ERP Year</h3>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-1 flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      Admin Access Only &bull; Active: <span className="text-primary font-mono font-bold">{activeYear}</span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowYearModal(false)}
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveYear} className="space-y-4">
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-2">
+                      Quick Select Year
+                    </label>
+                    <div className="grid grid-cols-5 gap-1.5 mb-3">
+                      {[2024, 2025, 2026, 2027, 2028].map((yr) => (
+                        <button
+                          key={yr}
+                          type="button"
+                          onClick={() => setYearInput(yr)}
+                          className={`py-1.5 rounded-lg text-xs font-mono font-bold border transition-all ${
+                            Number(yearInput) === yr
+                              ? "bg-primary text-black border-primary shadow-md shadow-primary/20"
+                              : "bg-white/5 text-zinc-300 border-white/10 hover:bg-white/10 hover:text-white"
+                          }`}
+                        >
+                          {yr}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+                      Target Year
+                    </label>
+                    <input
+                      type="number"
+                      min="2000"
+                      max="2100"
+                      required
+                      value={yearInput}
+                      onChange={(e) => setYearInput(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black border border-white/15 text-white font-mono text-sm font-bold focus:outline-none focus:border-primary"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      Admin Confirmation Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      autoFocus
+                      placeholder="Enter confirmation password"
+                      value={yearPassword}
+                      onChange={(e) => setYearPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black border border-white/15 text-white font-mono text-sm tracking-widest focus:outline-none focus:border-primary placeholder:tracking-normal placeholder:text-zinc-600"
+                    />
+                    <p className="text-[10px] text-zinc-500 mt-1.5">
+                      Applies across Monthly Data, Daily Logs, Pouch Stock, Graphs, and AI Copilot.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setShowYearModal(false)}
+                      className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-300 text-xs font-semibold transition-all"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingYear}
+                      className="px-5 py-2 rounded-xl bg-primary hover:bg-amber-400 text-black text-xs font-bold shadow-lg shadow-primary/20 transition-all disabled:opacity-50"
+                    >
+                      {savingYear ? 'Updating...' : 'Confirm & Set Year'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>,
+            document.body
+          )}
+        </>
       );
     };
 

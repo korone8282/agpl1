@@ -25,10 +25,17 @@ const months = [
 const Month = () => {
   const data = useSelector((state) => state.data);
   const val = data.section;
+  const activeYear = Number(data?.year) || 2026;
+  const febDays = new Date(activeYear, 2, 0).getDate();
   const navigate = useNavigate();
   const dispatch = useDispatch();
 
-  const [selectedMonth, setSelectedMonth] = useState(months[new Date().getMonth()]);
+  const dynamicMonths = months.map((m) =>
+    m.month === "February" ? { ...m, days: febDays } : m
+  );
+
+  const [selectedMonthIdx, setSelectedMonthIdx] = useState(new Date().getMonth());
+  const selectedMonth = dynamicMonths[selectedMonthIdx] || dynamicMonths[0];
 
   useEffect(() => {
     dispatch(setMonth(new Date().getMonth() + 1));
@@ -48,7 +55,7 @@ const Month = () => {
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
               <Calendar className="w-7 h-7 text-primary" />
-              Daily Log Explorer: <span className="text-primary">{selectedMonth.month}</span>
+              Daily Log Explorer: <span className="text-primary">{selectedMonth.month} {activeYear}</span>
             </h1>
             <p className="text-zinc-400 text-xs sm:text-sm mt-1">
               Select a date to open the shift ledger for {val || "the department"}.
@@ -60,19 +67,17 @@ const Month = () => {
             <button
               type="button"
               onClick={() => {
-                const currentMonthIndex = months.indexOf(selectedMonth);
-                const startIndex = Math.max(0, Math.min(months.length - 3, currentMonthIndex - 1));
-                setSelectedMonth(months[startIndex]);
+                const startIndex = Math.max(0, Math.min(dynamicMonths.length - 3, selectedMonthIdx - 1));
+                setSelectedMonthIdx(startIndex);
               }}
               className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
 
-            {months.map((month, index) => {
-              const currentMonthIndex = months.indexOf(selectedMonth);
-              const startIndex = Math.max(0, Math.min(months.length - 3, currentMonthIndex - 1));
-              const visibleMonths = months.slice(startIndex, startIndex + 3);
+            {dynamicMonths.map((month, index) => {
+              const startIndex = Math.max(0, Math.min(dynamicMonths.length - 3, selectedMonthIdx - 1));
+              const visibleMonths = dynamicMonths.slice(startIndex, startIndex + 3);
 
               if (!visibleMonths.includes(month)) return null;
 
@@ -81,7 +86,7 @@ const Month = () => {
                   type="button"
                   key={month.month}
                   onClick={() => {
-                    setSelectedMonth(months[index]);
+                    setSelectedMonthIdx(index);
                     dispatch(setMonth(index + 1));
                     dispatch(setDays(val?.days || month.days));
                   }}
@@ -99,9 +104,8 @@ const Month = () => {
             <button
               type="button"
               onClick={() => {
-                const currentMonthIndex = months.indexOf(selectedMonth);
-                const startIndex = Math.max(0, Math.min(months.length - 3, currentMonthIndex - 1));
-                setSelectedMonth(months[startIndex + 2]);
+                const startIndex = Math.max(0, Math.min(dynamicMonths.length - 3, selectedMonthIdx - 1));
+                setSelectedMonthIdx(startIndex + 2);
               }}
               className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
             >

@@ -3,6 +3,7 @@ const Product = require('../models/productModel');
 const Dispatch = require('../models/dispatchModel');
 const Data = require('../models/dataModel');
 const UniversalPouch = require('../models/universalPouchModel');
+const { getActiveYear, getDaysInMonth } = require('../utils/appYear');
 
 exports.createProduct = async(req,res) => {
 try {
@@ -175,10 +176,11 @@ exports.updateDispProduct = async(req,res) => {
                     
                 const {buyer,box,dispatched,issue,month,product} = req.body;
 
-                const days = [31,29,31,30,31,30,31,31,30,31,30,31];
+                const activeYear = await getActiveYear(req);
                 const mIdx = Number(month) - 1;
-                const startDate = new Date(Date.UTC(2026, mIdx, 1, 0, 0, 0, 0));
-                const endDate = new Date(Date.UTC(2026, mIdx, days[mIdx] || 31, 23, 59, 59, 999));
+                const daysInMonth = getDaysInMonth(activeYear, Number(month));
+                const startDate = new Date(Date.UTC(activeYear, mIdx, 1, 0, 0, 0, 0));
+                const endDate = new Date(Date.UTC(activeYear, mIdx, daysInMonth, 23, 59, 59, 999));
 
                 const existData = await Data.find({createdAt:{
                     $gte:startDate,
@@ -287,9 +289,10 @@ exports.updatePouches = async(req,res) => {
             return res.status(400).json({ message: "Invalid pouch count" });
         }
 
-        const days = [31,29,31,30,31,30,31,31,30,31,30,31];
-        const startDate = new Date(Date.UTC(2026, monthIndex, 1, 0, 0, 0, 0));
-        const endDate = new Date(Date.UTC(2026, monthIndex, days[monthIndex] || 31, 23, 59, 59, 999));
+        const activeYear = await getActiveYear(req);
+        const daysInMonth = getDaysInMonth(activeYear, Number(month));
+        const startDate = new Date(Date.UTC(activeYear, monthIndex, 1, 0, 0, 0, 0));
+        const endDate = new Date(Date.UTC(activeYear, monthIndex, daysInMonth, 23, 59, 59, 999));
 
         const existData = await Data.find({
             createdAt: { $gte: startDate, $lte: endDate }
@@ -371,9 +374,10 @@ exports.updatePouches = async(req,res) => {
 
 exports.updaterOne = async(req,res) => {
     try {
+        const activeYear = await getActiveYear(req);
         const existProduct = await Product.find({});
-        const startOfYear = new Date(Date.UTC(2026, 0, 1, 0, 0, 0, 0));
-        const endOfYear = new Date(Date.UTC(2026, 11, 31, 23, 59, 59, 999));
+        const startOfYear = new Date(Date.UTC(activeYear, 0, 1, 0, 0, 0, 0));
+        const endOfYear = new Date(Date.UTC(activeYear, 11, 31, 23, 59, 59, 999));
 
         const allYearData = await Data.find({
             createdAt: {
@@ -436,9 +440,10 @@ exports.getPouchSummary = async (req, res) => {
         const month = Number(req.query.month) || (new Date().getMonth() + 1);
         const monthIndex = month - 1;
 
-        const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        const startDate = new Date(Date.UTC(2026, monthIndex, 1, 0, 0, 0, 0));
-        const endDate = new Date(Date.UTC(2026, monthIndex, days[monthIndex] || 31, 23, 59, 59, 999));
+        const activeYear = await getActiveYear(req);
+        const daysInMonth = getDaysInMonth(activeYear, month);
+        const startDate = new Date(Date.UTC(activeYear, monthIndex, 1, 0, 0, 0, 0));
+        const endDate = new Date(Date.UTC(activeYear, monthIndex, daysInMonth, 23, 59, 59, 999));
 
         const existData = await Data.find({
             createdAt: { $gte: startDate, $lte: endDate }
@@ -547,9 +552,10 @@ exports.updateUniversalPouch = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Pack size is required' });
         }
 
-        const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        const startDate = new Date(Date.UTC(2026, monthIndex, 1, 0, 0, 0, 0));
-        const endDate = new Date(Date.UTC(2026, monthIndex, days[monthIndex] || 31, 23, 59, 59, 999));
+        const activeYear = await getActiveYear(req);
+        const daysInMonth = getDaysInMonth(activeYear, month);
+        const startDate = new Date(Date.UTC(activeYear, monthIndex, 1, 0, 0, 0, 0));
+        const endDate = new Date(Date.UTC(activeYear, monthIndex, daysInMonth, 23, 59, 59, 999));
 
         const existData = await Data.find({
             createdAt: { $gte: startDate, $lte: endDate }

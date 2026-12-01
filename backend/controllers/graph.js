@@ -1,14 +1,16 @@
 require("dotenv").config();
 const Data = require('../models/dataModel');
+const { getActiveYear, getDaysInMonth } = require('../utils/appYear');
 
 exports.readGraph = async(req,res) => {
     try {
+        const activeYear = await getActiveYear(req);
         const {month} = req.params;
         const m = Number(month);
-        const daysInMonth = new Date(Date.UTC(2026, m, 0)).getUTCDate();
+        const daysInMonth = getDaysInMonth(activeYear, m);
 
-        const startOfMonth = new Date(Date.UTC(2026, m - 1, 1, 0, 0, 0, 0));
-        const endOfMonth = new Date(Date.UTC(2026, m - 1, daysInMonth, 23, 59, 59, 999));
+        const startOfMonth = new Date(Date.UTC(activeYear, m - 1, 1, 0, 0, 0, 0));
+        const endOfMonth = new Date(Date.UTC(activeYear, m - 1, daysInMonth, 23, 59, 59, 999));
 
         const allDocs = await Data.find({
             createdAt: {
@@ -45,8 +47,9 @@ exports.readGraph = async(req,res) => {
 
 exports.monthlyGraph = async(req,res) => {
     try {
-        const startOfYear = new Date(Date.UTC(2026, 0, 1, 0, 0, 0, 0));
-        const endOfYear = new Date(Date.UTC(2026, 11, 31, 23, 59, 59, 999));
+        const activeYear = await getActiveYear(req);
+        const startOfYear = new Date(Date.UTC(activeYear, 0, 1, 0, 0, 0, 0));
+        const endOfYear = new Date(Date.UTC(activeYear, 11, 31, 23, 59, 59, 999));
 
         const allDocs = await Data.find({
             createdAt: {

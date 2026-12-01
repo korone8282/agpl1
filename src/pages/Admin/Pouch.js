@@ -90,6 +90,7 @@ const months = [{month:"January"},
                ];
 
   const {userinfo} = useSelector(state => state.auth);
+  const activeYear = useSelector(state => state.data?.year) || 2026;
 
   async function getProducts(){
     try {
@@ -180,7 +181,7 @@ const months = [{month:"January"},
       getProducts();
       getCategories();
 
-    }, [info.buyer,month,userinfo.token]);
+    }, [info.buyer,month,userinfo.token,activeYear]);
 
   const inputHandler = async(e) =>{
       setInfo((prevData) => ({
@@ -350,7 +351,7 @@ const months = [{month:"January"},
                 <span className="text-zinc-500 text-xs font-mono">• Finished Goods & Packaging</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Pouch Stock Reconciliation: <span className="text-primary">{months[month - 1].month}</span>
+                Pouch Stock Reconciliation: <span className="text-primary">{months[month - 1].month} {activeYear}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Real-time tracking of inward supply, filling consumption, wastage loss, and closing balance.

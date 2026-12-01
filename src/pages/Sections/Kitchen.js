@@ -55,7 +55,7 @@ const Kitchen = () => {
                 <span className="text-zinc-500 text-xs font-mono">• Batch Processing & Yield</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Kitchen Daily Log: <span className="text-primary">{date.date}-{date.month}-2026</span>
+                Kitchen Daily Log: <span className="text-primary">{date.date}-{date.month}-{date.year || 2026}</span>
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Recipe batch counts, output yield in Kg, worker count allocation, and unit labor cost.
