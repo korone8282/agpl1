@@ -44,7 +44,7 @@ const items = [
     {name: "Live Stock Ledger", path: "Raw-Materials"},
     {name: "Recipe Master & BOM", path: "Recipe-Master"},
     {name: "Purchase Planner (MRP)", path: "Purchase-Planner"},
-    {name: "Perishable Alerts", path: "Perishable-Alerts"},
+    {name: "Slip Issue", path: "Slip-Issue"},
     {name: "Kitchen Variance Tracker", path: "Kitchen-Variance"}
   ]
 ]

@@ -34,6 +34,8 @@ const {
     getKitchenVariances,
     lookupFillingData,
     getBatchSuggestions,
+    exportKitchenRequisitionSlip,
+    exportStoreSlip,
     createBuyerOrder,
     getBuyerOrders,
     updateBuyerOrder,
@@ -138,5 +140,9 @@ router.route('/kitchen-variance')
 
 router.get('/filling-lookup', lookupFillingData);
 router.get('/batch-suggestions', getBatchSuggestions);
+
+// Slip Issue Excel Exports (Kitchen Requisition & Store Slip)
+router.post('/slips/kitchen-requisition', exportKitchenRequisitionSlip);
+router.post('/slips/store-slip', exportStoreSlip);
 
 module.exports = router;

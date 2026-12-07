@@ -10,6 +10,7 @@ const KitchenVariance = require('../models/kitchenVarianceModel');
 const BuyerOrder = require('../models/buyerOrderModel');
 const MaterialOrder = require('../models/materialOrderModel');
 const Data = require('../models/dataModel');
+const { buildKitchenRequisitionExcel, buildStoreSlipExcel } = require('../utils/slipExcelBuilder');
 
 // Helper to safely parse any date string (YYYY-MM-DD, DD-MM-YYYY) to Noon UTC (12:00:00.000Z)
 // so it never shifts to the previous day in UTC, IST, or US timezones.
@@ -479,7 +480,7 @@ exports.getRecipes = async (req, res) => {
         );
 
         const { buyerName, search } = req.query;
-        let query = { isActive: true };
+        let query = { isActive: { $ne: false } };
         if (buyerName && buyerName !== 'ALL') {
             query.buyerName = buyerName;
         }
@@ -490,7 +491,7 @@ exports.getRecipes = async (req, res) => {
             ];
         }
         const recipes = await Recipe.find(query).sort({ buyerName: 1, productName: 1 });
-        const allBuyers = await Recipe.distinct('buyerName', { isActive: true });
+        const allBuyers = await Recipe.distinct('buyerName', { isActive: { $ne: false } });
         res.status(200).json({ success: true, count: recipes.length, buyers: allBuyers, data: recipes });
     } catch (err) {
         res.status(500).json({ success: false, message: err.message });
@@ -3349,6 +3350,187 @@ exports.getBatchSuggestions = async (req, res) => {
         res.status(200).json({ success: true, data: suggestions });
     } catch (err) {
         console.error('getBatchSuggestions error:', err);
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+// ==========================================
+// 10. SLIP ISSUE: KITCHEN REQUISITION & STORE SLIP EXCEL GENERATORS
+// ==========================================
+function normalizeSlipIngredients(rawList = []) {
+    return rawList.map((ing) => {
+        const u = String(ing.unit || 'kg').trim().toLowerCase();
+        const unitMult = u === 'g' || u === 'gm' || u === 'ml' ? 0.001 : 1;
+        const baseEdibleKg = Number(ing.edibleQuantity || 0) * unitMult;
+        const lossFactor = Number(ing.lossFactor) || 1.0;
+        const baseGrossKg = baseEdibleKg * lossFactor;
+        const displayUnit = u === 'g' || u === 'gm' ? 'kg' : u === 'ml' ? 'L' : (ing.unit || 'kg');
+        return {
+            materialName: String(ing.materialName || '').trim(),
+            materialCode: String(ing.materialCode || '').trim(),
+            baseEdibleKg,
+            lossFactor,
+            baseGrossKg,
+            unit: displayUnit
+        };
+    });
+}
+
+function sanitizeFilenamePart(str) {
+    return String(str || 'Recipe')
+        .replace(/[^a-zA-Z0-9_\- ]/g, '')
+        .trim()
+        .replace(/\s+/g, '_') || 'Recipe';
+}
+
+exports.exportKitchenRequisitionSlip = async (req, res) => {
+    try {
+        const {
+            recipeId,
+            productName: bodyProductName,
+            calcBasis = 'BATCH',
+            batches = 1,
+            recipeYieldKg: bodyRecipeYieldKg,
+            givenYieldKg: bodyGivenYieldKg,
+            dateStr = '',
+            ingredients: bodyIngredients
+        } = req.body || {};
+
+        let recipe = null;
+        if (recipeId) {
+            recipe = await Recipe.findById(recipeId).lean();
+        }
+
+        const productName = bodyProductName || recipe?.productName || 'Recipe';
+        const rawIngredients =
+            Array.isArray(bodyIngredients) && bodyIngredients.length > 0
+                ? bodyIngredients
+                : (recipe?.ingredients || []);
+
+        const normalized = normalizeSlipIngredients(rawIngredients);
+        const sumEdible = normalized.reduce((s, i) => s + i.baseEdibleKg, 0);
+        const stdYield =
+            Number(bodyRecipeYieldKg) > 0
+                ? Number(bodyRecipeYieldKg)
+                : Number(recipe?.batchCookedWeightKg) > 0
+                ? Number(recipe.batchCookedWeightKg)
+                : sumEdible > 0
+                ? sumEdible
+                : 100;
+
+        const batchNum = Number(batches) > 0 ? Number(batches) : 1;
+        const givenY = Number(bodyGivenYieldKg) > 0 ? Number(bodyGivenYieldKg) : stdYield * batchNum;
+        const factor = calcBasis === 'YIELD' && stdYield > 0 ? givenY / stdYield : batchNum;
+        const targetYieldKg = calcBasis === 'YIELD' ? givenY : parseFloat((stdYield * batchNum).toFixed(4));
+
+        // Kitchen Requisition = ALL ingredients WITHOUT loss factor (edibleQuantity * scale)
+        const excelIngredients = normalized.map((ing) => ({
+            materialName: ing.materialName,
+            materialCode: ing.materialCode,
+            kitchenQtyKg: parseFloat((ing.baseEdibleKg * factor).toFixed(4)),
+            unit: ing.unit
+        }));
+
+        const buffer = buildKitchenRequisitionExcel({
+            productName,
+            dateStr,
+            targetYieldKg,
+            ingredients: excelIngredients
+        });
+
+        const safeName = sanitizeFilenamePart(productName);
+        res.setHeader(
+            'Content-Type',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="Kitchen_Requisition_${safeName}.xlsx"`
+        );
+        return res.status(200).send(buffer);
+    } catch (err) {
+        console.error('exportKitchenRequisitionSlip error:', err);
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.exportStoreSlip = async (req, res) => {
+    try {
+        const {
+            recipeId,
+            productName: bodyProductName,
+            buyerName: bodyBuyerName,
+            calcBasis = 'BATCH',
+            batches = 1,
+            recipeYieldKg: bodyRecipeYieldKg,
+            givenYieldKg: bodyGivenYieldKg,
+            dateStr = '',
+            issueSlipNo = '',
+            batchNo = '',
+            ingredients: bodyIngredients
+        } = req.body || {};
+
+        let recipe = null;
+        if (recipeId) {
+            recipe = await Recipe.findById(recipeId).lean();
+        }
+
+        const productName = bodyProductName || recipe?.productName || 'Recipe';
+        const buyerName = bodyBuyerName || recipe?.buyerName || '';
+        const rawIngredients =
+            Array.isArray(bodyIngredients) && bodyIngredients.length > 0
+                ? bodyIngredients
+                : (recipe?.ingredients || []);
+
+        const normalized = normalizeSlipIngredients(rawIngredients);
+        const sumEdible = normalized.reduce((s, i) => s + i.baseEdibleKg, 0);
+        const stdYield =
+            Number(bodyRecipeYieldKg) > 0
+                ? Number(bodyRecipeYieldKg)
+                : Number(recipe?.batchCookedWeightKg) > 0
+                ? Number(recipe.batchCookedWeightKg)
+                : sumEdible > 0
+                ? sumEdible
+                : 100;
+
+        const batchNum = Number(batches) > 0 ? Number(batches) : 1;
+        const givenY = Number(bodyGivenYieldKg) > 0 ? Number(bodyGivenYieldKg) : stdYield * batchNum;
+
+        // Store Slip = ALL ingredients AFTER loss factor (edibleQuantity * lossFactor)
+        // Column F stores 1-batch/standard-yield gross qty; F5 = baseRef, G5 = targetRef; Col G = =F{r}/$F$5*$G$5
+        const baseRefValue = calcBasis === 'YIELD' ? stdYield : 1;
+        const targetRefValue = calcBasis === 'YIELD' ? givenY : batchNum;
+
+        const excelIngredients = normalized.map((ing) => ({
+            materialName: ing.materialName,
+            materialCode: ing.materialCode,
+            storeBaseGrossKg: parseFloat(ing.baseGrossKg.toFixed(4)),
+            unit: ing.unit
+        }));
+
+        const buffer = buildStoreSlipExcel({
+            productName,
+            buyerName,
+            dateStr,
+            issueSlipNo,
+            batchNo,
+            baseRefValue,
+            targetRefValue,
+            ingredients: excelIngredients
+        });
+
+        const safeName = sanitizeFilenamePart(productName);
+        res.setHeader(
+            'Content-Type',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="Store_Slip_${safeName}.xlsx"`
+        );
+        return res.status(200).send(buffer);
+    } catch (err) {
+        console.error('exportStoreSlip error:', err);
         res.status(500).json({ success: false, message: err.message });
     }
 };
