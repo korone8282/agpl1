@@ -42,6 +42,7 @@ import RawMaterials from './pages/Admin/RawMaterials'
 import RecipeMaster from './pages/Admin/RecipeMaster'
 import PurchasePlanner from './pages/Admin/PurchasePlanner'
 import PerishableAlerts from './pages/Admin/PerishableAlerts'
+import SlipIssue from './pages/Admin/SlipIssue'
 import GoodsReceipt from './pages/Admin/GoodsReceipt'
 import MaterialIssue from './pages/Admin/MaterialIssue'
 import KitchenVarianceTracker from './pages/Admin/KitchenVarianceTracker'
@@ -109,6 +110,7 @@ const App = () => {
    <Route path='Recipe-Master' element={<RecipeMaster/>}></Route>
    <Route path='Purchase-Planner' element={<PurchasePlanner/>}></Route>
    <Route path='Perishable-Alerts' element={<PerishableAlerts/>}></Route>
+   <Route path='Slip-Issue' element={<SlipIssue/>}></Route>
    <Route path='Goods-Receipt' element={<GoodsReceipt/>}></Route>
    <Route path='Material-Issue' element={<MaterialIssue/>}></Route>
    <Route path='Kitchen-Variance' element={<KitchenVarianceTracker/>}></Route>
