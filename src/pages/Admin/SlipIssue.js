@@ -1,24 +1,19 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   FileSpreadsheet,
   ClipboardList,
   ReceiptText,
+  Printer,
   Download,
-  Search,
-  Calendar,
-  Building2,
-  Layers,
+  Loader2,
   Hash,
-  FileCheck2,
-  X,
-  RefreshCw
+  FileCheck2
 } from 'lucide-react';
-import { apiConnector } from '../../redux/Utils/apiConnector';
 import { INVENTORY_MRP_URL } from '../../redux/Utils/constants';
-import Loader from '../../components/Loader';
 import { toast } from 'react-toastify';
+import MaterialIssue from './MaterialIssue';
 
 const BATCH_MONTH_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
 
@@ -64,192 +59,177 @@ const getRecipeStandardYieldKg = (rec) => {
 
 const SlipIssue = () => {
   const navigate = useNavigate();
-  const [recipes, setRecipes] = useState([]);
-  const [loading, setLoading] = useState(true);
 
-  const [selectedBuyer, setSelectedBuyer] = useState('');
-  const [recipeSearch, setRecipeSearch] = useState('');
-  const [selectedRecipeId, setSelectedRecipeId] = useState('');
-  const [activeRecipe, setActiveRecipe] = useState(null);
+  const [slipContext, setSlipContext] = useState({
+    activeRecipe: null,
+    activeOrder: null,
+    calcBasis: 'BATCH',
+    noOfBatches: '1',
+    recipeYield: '',
+    givenYield: '',
+    issueDate: new Date().toISOString().split('T')[0],
+    issueItems: []
+  });
 
-  const [calcBasis, setCalcBasis] = useState('BATCH'); // 'BATCH' | 'YIELD'
-  const [noOfBatches, setNoOfBatches] = useState('1');
-  const [recipeYield, setRecipeYield] = useState('');
-  const [givenYield, setGivenYield] = useState('');
-
-  const [slipDate, setSlipDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [issueSlipNo, setIssueSlipNo] = useState('');
   const [batchNo, setBatchNo] = useState('');
-
   const [downloadingKR, setDownloadingKR] = useState(false);
   const [downloadingSS, setDownloadingSS] = useState(false);
+  const [showPrintMenu, setShowPrintMenu] = useState(false);
+  const [showDownloadMenu, setShowDownloadMenu] = useState(false);
+  const printMenuRef = useRef(null);
+  const downloadMenuRef = useRef(null);
 
-  const fetchRecipes = async () => {
-    try {
-      setLoading(true);
-      const res = await apiConnector(`${INVENTORY_MRP_URL}/recipes`, 'GET');
-      if (res.data?.success) {
-        const sorted = [...(res.data.data || [])].sort((a, b) => {
-          const bComp = (a.buyerName || '').localeCompare(b.buyerName || '', undefined, {
-            sensitivity: 'base'
-          });
-          if (bComp !== 0) return bComp;
-          return (a.productName || '').localeCompare(b.productName || '', undefined, {
-            sensitivity: 'base'
-          });
-        });
-        setRecipes(sorted);
-      }
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load recipes for slip generation');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const isDownloading = downloadingKR || downloadingSS;
 
-  useEffect(() => {
-    fetchRecipes();
+  const handleSlipContextChange = useCallback((ctx) => {
+    setSlipContext(ctx);
   }, []);
 
-  const buyers = useMemo(
-    () => Array.from(new Set(recipes.map((r) => (r.buyerName || '').trim()).filter(Boolean))).sort(),
-    [recipes]
-  );
-
-  const filteredRecipes = useMemo(() => {
-    const q = recipeSearch.trim().toLowerCase();
-    return recipes.filter((r) => {
-      if (
-        selectedBuyer &&
-        (r.buyerName || '').trim().toLowerCase() !== selectedBuyer.trim().toLowerCase()
-      ) {
-        return false;
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (printMenuRef.current && !printMenuRef.current.contains(e.target)) {
+        setShowPrintMenu(false);
       }
-      if (!q) return true;
-      return (
-        (r.productName || '').toLowerCase().includes(q) ||
-        (r.buyerName || '').toLowerCase().includes(q)
-      );
-    });
-  }, [recipes, selectedBuyer, recipeSearch]);
-
-  const handleSelectRecipe = (recId) => {
-    setSelectedRecipeId(recId);
-    setRecipeSearch('');
-    if (!recId) {
-      setActiveRecipe(null);
-      setRecipeYield('');
-      setGivenYield('');
-      setNoOfBatches('1');
-      return;
-    }
-    const rec = recipes.find((r) => r._id === recId);
-    setActiveRecipe(rec || null);
-    if (rec) {
-      const stdY = getRecipeStandardYieldKg(rec);
-      setRecipeYield(String(stdY));
-      setGivenYield(String(stdY));
-      setNoOfBatches('1');
-    }
-  };
-
-  const handleCalcBasisChange = (basis) => {
-    setCalcBasis(basis);
-    if (!activeRecipe) return;
-    const stdY = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecipe);
-    const bNum = parseFloat(noOfBatches) || 1;
-    if (basis === 'YIELD') {
-      if (!recipeYield && stdY > 0) setRecipeYield(String(stdY));
-      setGivenYield(String(parseFloat((stdY * bNum).toFixed(4))));
-    } else {
-      const gNum = parseFloat(givenYield);
-      if (stdY > 0 && !isNaN(gNum) && gNum > 0) {
-        setNoOfBatches(String(parseFloat((gNum / stdY).toFixed(4))));
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target)) {
+        setShowDownloadMenu(false);
       }
+    };
+    if (showPrintMenu || showDownloadMenu) {
+      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('touchstart', handleClickOutside);
     }
-  };
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
+  }, [showPrintMenu, showDownloadMenu]);
 
-  const previewRows = useMemo(() => {
-    if (!activeRecipe || !Array.isArray(activeRecipe.ingredients)) return [];
+  const {
+    activeRecipe,
+    activeOrder,
+    calcBasis,
+    noOfBatches,
+    recipeYield,
+    givenYield,
+    issueDate,
+    issueItems
+  } = slipContext;
+
+  const hasSelection = Boolean(activeRecipe || (issueItems && issueItems.length > 0));
+  const resolvedProductName =
+    activeRecipe?.productName || activeOrder?.items?.[0]?.productName || '';
+  const resolvedBuyerName =
+    activeRecipe?.buyerName || activeOrder?.buyerName || activeOrder?.items?.[0]?.recipe?.buyerName || '';
+
+  // Build slip rows directly from live Kitchen Store Issue items (reflecting any Scale/Recycle ingredient swaps!)
+  const slipRows = useMemo(() => {
+    if (!hasSelection) return [];
     const stdY = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecipe) || 1;
     const bNum = Math.max(0, parseFloat(noOfBatches) || 0);
     const gNum = Math.max(0, parseFloat(givenYield) || 0);
     const scaleFactor = calcBasis === 'YIELD' ? (stdY > 0 ? gNum / stdY : 0) : bNum;
 
-    return activeRecipe.ingredients.map((ing, idx) => {
+    if (Array.isArray(issueItems) && issueItems.length > 0) {
+      return issueItems.map((it, idx) => {
+        const unitMult = Number(it.unitMultiplier) || 1;
+        const baseEdibleKg = (Number(it.edibleBase) || 0) * unitMult;
+        const lossFactor = Number(it.lossFactor) || 1.0;
+        const baseGrossKg = baseEdibleKg * lossFactor;
+        const kitchenQtyKg =
+          it.theoreticalEdibleQty !== undefined
+            ? Number(it.theoreticalEdibleQty) || 0
+            : parseFloat((baseEdibleKg * scaleFactor).toFixed(4));
+        const storeScaledQtyKg =
+          it.theoreticalGrossQty !== undefined
+            ? Number(it.theoreticalGrossQty) || 0
+            : parseFloat((baseGrossKg * scaleFactor).toFixed(4));
+        const origIng = activeRecipe?.ingredients?.[it.sourceIngIdx];
+
+        return {
+          idx: idx + 1,
+          materialName: it.materialName || '',
+          materialCode: origIng?.materialCode || '',
+          edibleQuantity: baseEdibleKg,
+          lossFactor,
+          baseEdibleKg: parseFloat(baseEdibleKg.toFixed(4)),
+          baseGrossKg: parseFloat(baseGrossKg.toFixed(4)),
+          kitchenQtyKg: parseFloat(kitchenQtyKg.toFixed(4)),
+          storeScaledQtyKg: parseFloat(storeScaledQtyKg.toFixed(4)),
+          unit: it.recipeUnit || 'kg'
+        };
+      });
+    }
+
+    return (activeRecipe?.ingredients || []).map((ing, idx) => {
       const u = String(ing.unit || 'kg').trim().toLowerCase();
       const unitMult = u === 'g' || u === 'gm' || u === 'ml' ? 0.001 : 1;
       const baseEdibleKg = (Number(ing.edibleQuantity) || 0) * unitMult;
       const lossFactor = Number(ing.lossFactor) || 1.0;
       const baseGrossKg = baseEdibleKg * lossFactor;
-
-      const kitchenQtyKg = parseFloat((baseEdibleKg * scaleFactor).toFixed(4));
-      const storeScaledQtyKg = parseFloat((baseGrossKg * scaleFactor).toFixed(4));
       const displayUnit = u === 'g' || u === 'gm' ? 'kg' : u === 'ml' ? 'L' : ing.unit || 'kg';
 
       return {
         idx: idx + 1,
         materialName: ing.materialName || '',
         materialCode: ing.materialCode || '',
-        edibleQuantity: Number(ing.edibleQuantity) || 0,
+        edibleQuantity: baseEdibleKg,
         lossFactor,
         baseEdibleKg: parseFloat(baseEdibleKg.toFixed(4)),
         baseGrossKg: parseFloat(baseGrossKg.toFixed(4)),
-        kitchenQtyKg,
-        storeScaledQtyKg,
-        unit: displayUnit,
-        rawUnit: ing.unit || 'kg'
+        kitchenQtyKg: parseFloat((baseEdibleKg * scaleFactor).toFixed(4)),
+        storeScaledQtyKg: parseFloat((baseGrossKg * scaleFactor).toFixed(4)),
+        unit: displayUnit
       };
     });
-  }, [activeRecipe, calcBasis, noOfBatches, recipeYield, givenYield]);
+  }, [hasSelection, issueItems, activeRecipe, calcBasis, noOfBatches, recipeYield, givenYield]);
 
   const effectiveTargetYieldKg = useMemo(() => {
-    if (!activeRecipe) return 0;
+    if (!hasSelection) return 0;
     const stdY = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecipe);
     if (calcBasis === 'YIELD') return parseFloat(givenYield) || 0;
     const bNum = parseFloat(noOfBatches) || 0;
     return parseFloat((stdY * bNum).toFixed(4));
-  }, [activeRecipe, calcBasis, noOfBatches, recipeYield, givenYield]);
+  }, [hasSelection, activeRecipe, calcBasis, noOfBatches, recipeYield, givenYield]);
 
   const totals = useMemo(() => {
-    const kitchenTotal = previewRows.reduce((s, r) => s + r.kitchenQtyKg, 0);
-    const storeBaseTotal = previewRows.reduce((s, r) => s + r.baseGrossKg, 0);
-    const storeScaledTotal = previewRows.reduce((s, r) => s + r.storeScaledQtyKg, 0);
+    const kitchenTotal = slipRows.reduce((s, r) => s + r.kitchenQtyKg, 0);
+    const storeBaseTotal = slipRows.reduce((s, r) => s + r.baseGrossKg, 0);
+    const storeScaledTotal = slipRows.reduce((s, r) => s + r.storeScaledQtyKg, 0);
     return {
       kitchenTotal: parseFloat(kitchenTotal.toFixed(4)),
       storeBaseTotal: parseFloat(storeBaseTotal.toFixed(4)),
       storeScaledTotal: parseFloat(storeScaledTotal.toFixed(4))
     };
-  }, [previewRows]);
+  }, [slipRows]);
 
   const buildPayload = () => {
     const stdY = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecipe) || 100;
     const bNum = parseFloat(noOfBatches) || 1;
     const gNum = parseFloat(givenYield) || stdY;
     return {
-      recipeId: activeRecipe._id,
-      productName: activeRecipe.productName,
-      buyerName: activeRecipe.buyerName || '',
+      recipeId: activeRecipe?._id || null,
+      productName: resolvedProductName || 'Recipe',
+      buyerName: resolvedBuyerName || '',
       calcBasis,
       batches: bNum,
       recipeYieldKg: stdY,
       givenYieldKg: gNum,
-      dateStr: formatDateDMY(slipDate),
+      dateStr: formatDateDMY(issueDate),
       issueSlipNo: issueSlipNo.trim(),
       batchNo: batchNo.trim(),
-      ingredients: (activeRecipe.ingredients || []).map((ing) => ({
-        materialName: ing.materialName,
-        materialCode: ing.materialCode || '',
-        edibleQuantity: ing.edibleQuantity,
-        lossFactor: ing.lossFactor || 1.0,
-        unit: ing.unit || 'kg'
+      ingredients: slipRows.map((r) => ({
+        materialName: r.materialName,
+        materialCode: r.materialCode || '',
+        edibleQuantity: r.edibleQuantity,
+        lossFactor: r.lossFactor || 1.0,
+        unit: r.unit || 'kg'
       }))
     };
   };
 
   const triggerSlipDownload = async (type) => {
-    if (!activeRecipe) {
+    if (!hasSelection || slipRows.length === 0) {
       toast.warn('Please select a recipe first');
       return;
     }
@@ -257,7 +237,7 @@ const SlipIssue = () => {
     const endpoint = isKR
       ? `${INVENTORY_MRP_URL}/slips/kitchen-requisition`
       : `${INVENTORY_MRP_URL}/slips/store-slip`;
-    const safeProd = (activeRecipe.productName || 'Recipe')
+    const safeProd = (resolvedProductName || 'Recipe')
       .replace(/[^a-zA-Z0-9_\- ]/g, '')
       .trim()
       .replace(/\s+/g, '_');
@@ -302,18 +282,468 @@ const SlipIssue = () => {
     }
   };
 
-  const handleDownloadBoth = async () => {
-    if (!activeRecipe) {
+  const handleDownloadChoice = async (mode) => {
+    setShowDownloadMenu(false);
+    if (mode === 'BOTH') {
+      await triggerSlipDownload('KITCHEN_REQ');
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      await triggerSlipDownload('STORE_SLIP');
+      return;
+    }
+    await triggerSlipDownload(mode);
+  };
+
+  const escapeHtml = (val) =>
+    String(val === null || val === undefined ? '' : val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const formatFixed3 = (val) => {
+    const n = Number(val);
+    if (isNaN(n)) return '0.000';
+    return n.toFixed(3);
+  };
+
+  const handleDirectPrint = (mode = 'BOTH') => {
+    setShowPrintMenu(false);
+    if (!hasSelection || slipRows.length === 0) {
       toast.warn('Please select a recipe first');
       return;
     }
-    await triggerSlipDownload('KITCHEN_REQ');
+
+    const includeKR = mode === 'KITCHEN_REQ' || mode === 'BOTH';
+    const includeSS = mode === 'STORE_SLIP' || mode === 'BOTH';
+
+    const stdY = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecipe) || 100;
+    const bNum = parseFloat(noOfBatches) || 1;
+    const gNum = parseFloat(givenYield) || stdY;
+    const baseRef = calcBasis === 'YIELD' ? stdY : 1;
+    const targetRef = calcBasis === 'YIELD' ? gNum : bNum;
+    const dateLabel = formatDateDMY(issueDate);
+    const prodName = escapeHtml(resolvedProductName || '');
+    const buyName = escapeHtml(resolvedBuyerName || '');
+    const slipNoStr = escapeHtml(issueSlipNo.trim());
+    const batchNoStr = escapeHtml(batchNo.trim());
+
+    const krRowsHtml = slipRows
+      .map(
+        (r) => `
+        <tr class="ing-row">
+          <td class="c med-l">${r.idx}</td>
+          <td class="l">${escapeHtml(r.materialName)}</td>
+          <td class="c">${escapeHtml(r.materialCode)}</td>
+          <td class="r">${formatFixed3(r.kitchenQtyKg)}</td>
+          <td class="c">${escapeHtml(r.unit)}</td>
+          <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+          <td class="med-r"></td>
+        </tr>`
+      )
+      .join('');
+
+    const ssRowsHtml = slipRows
+      .map(
+        (r) => `
+        <tr>
+          <td class="c med-l">${r.idx}</td>
+          <td class="l calibri">${escapeHtml(r.materialName)}</td>
+          <td></td>
+          <td></td>
+          <td></td>
+          <td class="c">${formatFixed3(r.baseGrossKg)}</td>
+          <td class="c">${formatFixed3(r.storeScaledQtyKg)}</td>
+          <td class="c unit-sm">${escapeHtml(r.unit)}</td>
+          <td></td>
+          <td class="med-r"></td>
+        </tr>`
+      )
+      .join('');
+
+    const krSectionHtml = includeKR
+      ? `
+  <div class="page kr-wrap">
+    <table class="kr-table">
+      <colgroup>
+        <col style="width:4.5%" />
+        <col style="width:19%" />
+        <col style="width:7%" />
+        <col style="width:9%" />
+        <col style="width:4%" />
+        <col style="width:10%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:4.5%" />
+        <col style="width:6%" />
+      </colgroup>
+      <tr>
+        <td colspan="16" class="kr-title med-l med-r" style="border-top:2px solid #000;">ALIMENTS GLOBAL PRIVATE LIMITED</td>
+      </tr>
+      <tr>
+        <td colspan="16" class="kr-title med-l med-r">Process Check List</td>
+      </tr>
+      <tr>
+        <td colspan="10" class="kr-meta med-l">Date: ${escapeHtml(dateLabel)}</td>
+        <td colspan="6" class="kr-meta med-r">Product Name: ${prodName}</td>
+      </tr>
+      <tr>
+        <th rowspan="4" class="kr-th med-l">S.No.</th>
+        <th rowspan="4" class="kr-th">Ingredients</th>
+        <th rowspan="4" class="kr-th">AGPL CODE</th>
+        <th rowspan="4" class="kr-th">Quantity as per Recipe</th>
+        <th rowspan="4" class="kr-th">Unit</th>
+        <th class="kr-th">Batch No.</th>
+        <th class="kr-th">1</th><th class="kr-th">2</th><th class="kr-th">3</th><th class="kr-th">4</th><th class="kr-th">5</th><th class="kr-th">6</th><th class="kr-th">7</th><th class="kr-th">8</th><th class="kr-th">9</th>
+        <th class="kr-th med-r">Remark</th>
+      </tr>
+      <tr>
+        <th class="kr-th">COOKING TEMP.</th>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      <tr>
+        <th class="kr-th">COOKING START TIME</th>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      <tr>
+        <th class="kr-th">COOKING END TIME</th>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      ${krRowsHtml}
+      <tr class="buf-row">
+        <td class="med-l"></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      <tr class="sum-row">
+        <td class="med-l"></td>
+        <td class="l">Total Ingredient Wt.</td>
+        <td></td>
+        <td class="r">${formatFixed3(totals.kitchenTotal)}</td>
+        <td class="c">kg</td>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      <tr class="sum-row">
+        <td class="med-l"></td>
+        <td class="l">Avg. Yield/Batch</td>
+        <td></td>
+        <td class="r">${formatFixed3(effectiveTargetYieldKg)}</td>
+        <td class="c">kg</td>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      <tr class="sum-row">
+        <td class="med-l"></td>
+        <td class="l">Signed By Cook</td>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      <tr class="sum-row med-b">
+        <td class="med-l"></td>
+        <td class="l">Recepie checked by Kitchen Incharge</td>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+    </table>
+    <div class="kr-footer">
+      <span>REC-AGPL-QA-01-07</span>
+      <span>Issue No: 01</span>
+      <span>Revision No.: 01</span>
+      <span>Issue Date: 04/11/2022</span>
+    </div>
+  </div>`
+      : '';
+
+    const ssSectionHtml = includeSS
+      ? `
+  <div class="page ss-wrap">
+    <table class="ss-table">
+      <colgroup>
+        <col style="width:5.5%" />
+        <col style="width:20%" />
+        <col style="width:10.5%" />
+        <col style="width:10%" />
+        <col style="width:8%" />
+        <col style="width:8%" />
+        <col style="width:9%" />
+        <col style="width:6.5%" />
+        <col style="width:9.5%" />
+        <col style="width:13%" />
+      </colgroup>
+      <tr>
+        <td colspan="10" class="ss-company">ALIMENTS GLOBAL PRIVATE LIMITED</td>
+      </tr>
+      <tr>
+        <td colspan="10" class="ss-sub">REQUISITION SLIP</td>
+      </tr>
+      <tr class="ss-meta">
+        <td colspan="2" class="l med-l">Product Name:- ${prodName}</td>
+        <td colspan="2" class="c">Order<br/>Reference : ${buyName}</td>
+        <td class="c">No.Of Batch</td>
+        <td class="c">${formatQty(baseRef)}</td>
+        <td class="c">${formatQty(targetRef)}</td>
+        <td class="l">Issue Slip No:</td>
+        <td class="c">${slipNoStr}</td>
+        <td class="l med-r">Date: ${escapeHtml(dateLabel)}</td>
+      </tr>
+      <tr class="ss-bno">
+        <td colspan="10" class="l">B.NO. - ${batchNoStr}</td>
+      </tr>
+      <tr class="ss-th">
+        <th class="med-l">S. No.</th>
+        <th>Material Description</th>
+        <th>GRN No.</th>
+        <th>Batch Code</th>
+        <th>Best Before</th>
+        <th>Required Quantity</th>
+        <th>Required Quantity</th>
+        <th>Unit</th>
+        <th>Issued Qty</th>
+        <th class="med-r">Remark</th>
+      </tr>
+      ${ssRowsHtml}
+      <tr>
+        <td class="med-l"></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="med-r"></td>
+      </tr>
+      <tr class="ss-sig">
+        <td class="med-l"></td>
+        <td colspan="2" class="l">Required by:</td>
+        <td colspan="4" class="l">Issued By:</td>
+        <td colspan="3" class="l med-r">Received By:</td>
+      </tr>
+    </table>
+    <div class="ss-footer">
+      <span>REC-AGPL-STR-02-05</span>
+      <span>Issue No: 01</span>
+      <span>Revision No.: 00</span>
+      <span>Issue Date: 04/10/2022</span>
+    </div>
+  </div>`
+      : '';
+
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${prodName} - ${
+      mode === 'KITCHEN_REQ'
+        ? 'Kitchen Requisition'
+        : mode === 'STORE_SLIP'
+        ? 'Store Slip'
+        : 'Kitchen Requisition & Store Slip'
+    }</title>
+  <style>
+    @page { size: A4 landscape; margin: 8mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 0; color: #000; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .page { width: 100%; page-break-after: always; }
+    .page:last-child { page-break-after: auto; }
+
+    .kr-wrap { font-family: Arial, sans-serif; font-size: 11px; }
+    .kr-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .kr-table td, .kr-table th { border: 1px solid #000; padding: 3px 5px; vertical-align: middle; word-wrap: break-word; }
+    .kr-title { text-align: center; font-weight: 700; font-size: 13px; padding: 4px !important; }
+    .kr-meta { font-weight: 700; font-size: 11px; padding: 4px 6px !important; }
+    .kr-th { text-align: center; font-weight: 700; font-size: 10.5px; }
+    .kr-table tr.ing-row td { height: 22px; font-size: 11px; }
+    .kr-table tr.buf-row td { height: 20px; }
+    .kr-table tr.sum-row td { height: 22px; font-weight: 700; font-size: 11px; }
+    .kr-footer { width: 100%; margin-top: 8px; display: flex; justify-content: space-between; font-family: Cambria, Georgia, serif; font-size: 11px; font-weight: 700; }
+
+    .ss-wrap { font-family: "Times New Roman", Times, serif; font-size: 12px; }
+    .ss-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .ss-table td, .ss-table th { border: 1px solid #000; padding: 3px 6px; vertical-align: middle; word-wrap: break-word; }
+    .ss-company { text-align: center; font-weight: 700; font-size: 20px; border-top: 2px solid #000 !important; border-left: 2px solid #000 !important; border-right: 2px solid #000 !important; padding: 5px !important; }
+    .ss-sub { text-align: center; font-weight: 700; font-size: 16px; border-left: 2px solid #000 !important; border-right: 2px solid #000 !important; padding: 4px !important; }
+    .ss-meta td { font-weight: 700; font-size: 12px; padding: 4px 6px; }
+    .ss-bno td { font-weight: 700; font-size: 11.5px; padding: 3px 6px; border-left: 2px solid #000 !important; border-right: 2px solid #000 !important; }
+    .ss-th th { text-align: center; font-weight: 700; font-size: 12px; padding: 5px 4px; }
+    .ss-table tr td { height: 21px; }
+    .ss-sig td { height: 48px; vertical-align: top !important; font-weight: 700; font-size: 11.5px; padding-top: 5px !important; border-bottom: 2px solid #000 !important; }
+    .ss-footer { width: 100%; margin-top: 10px; display: flex; justify-content: space-between; font-family: "Times New Roman", Times, serif; font-size: 12px; font-weight: 700; }
+
+    .c { text-align: center; }
+    .l { text-align: left; }
+    .r { text-align: right; }
+    .calibri { font-family: Calibri, Arial, sans-serif; font-size: 11.5px; }
+    .unit-sm { font-family: Arial, sans-serif; font-size: 10px; }
+    .med-l { border-left: 2px solid #000 !important; }
+    .med-r { border-right: 2px solid #000 !important; }
+    .med-b td { border-bottom: 2px solid #000 !important; }
+  </style>
+</head>
+<body>
+  ${krSectionHtml}
+  ${ssSectionHtml}
+</body>
+</html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow.document;
+    doc.open();
+    doc.write(html);
+    doc.close();
+
     setTimeout(() => {
-      triggerSlipDownload('STORE_SLIP');
-    }, 350);
+      try {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+      } catch (err) {
+        console.error('Print error:', err);
+        toast.error('Failed to open print dialog');
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      }
+    }, 200);
   };
 
-  if (loading) return <Loader />;
+  const slipControls = (
+    <div>
+      <label className="block text-xs font-medium text-gray-300 mb-1">
+        Slip No. &amp; Batch
+      </label>
+      <div className="flex items-center gap-1.5">
+        <div className="relative flex-1 min-w-0">
+          <FileCheck2 className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            placeholder="Slip No."
+            value={issueSlipNo}
+            onChange={(e) => setIssueSlipNo(e.target.value)}
+            className="w-full h-[38px] bg-black border border-white/10 rounded-xl pl-8 pr-2 text-xs text-white font-mono placeholder-zinc-600 focus:outline-none focus:border-primary"
+            title="Optional Issue Slip No."
+          />
+        </div>
+
+        <div className="relative flex-1 min-w-0">
+          <Hash className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            placeholder={buildAgBatchCode(issueDate)}
+            value={batchNo}
+            onChange={(e) => setBatchNo(e.target.value)}
+            onDoubleClick={() => setBatchNo(buildAgBatchCode(issueDate))}
+            className="w-full h-[38px] bg-black border border-white/10 rounded-xl pl-8 pr-2 text-xs text-white font-mono uppercase placeholder-zinc-600 focus:outline-none focus:border-primary"
+            title={`Optional Batch No. (Double-click for ${buildAgBatchCode(issueDate)})`}
+          />
+        </div>
+
+        <div ref={printMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            disabled={!hasSelection || slipRows.length === 0}
+            onClick={() => {
+              setShowDownloadMenu(false);
+              setShowPrintMenu((prev) => !prev);
+            }}
+            className={`h-[38px] w-[38px] inline-flex items-center justify-center rounded-xl border transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+              showPrintMenu
+                ? 'bg-cyan-500 text-black border-cyan-400 shadow-lg shadow-cyan-500/20'
+                : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-300'
+            }`}
+            title="Print Slip"
+          >
+            <Printer className="w-4 h-4" />
+          </button>
+
+          {showPrintMenu && hasSelection && slipRows.length > 0 && (
+            <div className="absolute right-0 mt-2 w-48 z-50 bg-[#121216] border border-white/15 rounded-xl shadow-2xl p-1.5 space-y-1">
+              <button
+                type="button"
+                onClick={() => handleDirectPrint('KITCHEN_REQ')}
+                className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2 transition-colors"
+              >
+                <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                Kitchen Requisition
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDirectPrint('STORE_SLIP')}
+                className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-primary hover:bg-primary/15 flex items-center gap-2 transition-colors"
+              >
+                <ReceiptText className="w-3.5 h-3.5 shrink-0" />
+                Store Slip
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDirectPrint('BOTH')}
+                className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-cyan-300 hover:bg-cyan-500/15 flex items-center gap-2 transition-colors border-t border-white/10 pt-2"
+              >
+                <Printer className="w-3.5 h-3.5 shrink-0" />
+                Both
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div ref={downloadMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            disabled={!hasSelection || slipRows.length === 0 || isDownloading}
+            onClick={() => {
+              setShowPrintMenu(false);
+              setShowDownloadMenu((prev) => !prev);
+            }}
+            className={`h-[38px] w-[38px] inline-flex items-center justify-center rounded-xl border transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+              showDownloadMenu
+                ? 'bg-emerald-500 text-black border-emerald-400 shadow-lg shadow-emerald-500/20'
+                : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+            }`}
+            title="Download Excel"
+          >
+            {isDownloading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
+          </button>
+
+          {showDownloadMenu && hasSelection && slipRows.length > 0 && (
+            <div className="absolute right-0 mt-2 w-48 z-50 bg-[#121216] border border-white/15 rounded-xl shadow-2xl p-1.5 space-y-1">
+              <button
+                type="button"
+                disabled={isDownloading}
+                onClick={() => handleDownloadChoice('KITCHEN_REQ')}
+                className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2 transition-colors disabled:opacity-40"
+              >
+                <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                Kitchen Requisition
+              </button>
+              <button
+                type="button"
+                disabled={isDownloading}
+                onClick={() => handleDownloadChoice('STORE_SLIP')}
+                className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-primary hover:bg-primary/15 flex items-center gap-2 transition-colors disabled:opacity-40"
+              >
+                <ReceiptText className="w-3.5 h-3.5 shrink-0" />
+                Store Slip
+              </button>
+              <button
+                type="button"
+                disabled={isDownloading}
+                onClick={() => handleDownloadChoice('BOTH')}
+                className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2 transition-colors border-t border-white/10 pt-2 disabled:opacity-40"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                Both
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="w-full min-h-screen bg-black text-white py-6 px-4 sm:px-6 lg:px-8">
@@ -329,446 +759,29 @@ const SlipIssue = () => {
         </button>
 
         {/* Header */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-white/10 pb-5">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="px-2.5 py-0.5 rounded-full text-[12px] font-semibold tracking-wider uppercase bg-primary/10 text-primary border border-primary/20">
-                Raw Materials &amp; MRP
-              </span>
-              <span className="text-zinc-500 text-xs font-mono">&bull; Standardized Slip Generator</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
-              <FileSpreadsheet className="w-7 h-7 text-primary" />
-              Slip Issue
-            </h1>
-            <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-              Generate exact-format <strong className="text-emerald-400">Kitchen Requisition (Without Factor)</strong> and{' '}
-              <strong className="text-primary">Store Slip (After Factor)</strong> Excel sheets straight from Recipe Master.
-            </p>
+        <div className="border-b border-white/10 pb-5">
+          <div className="flex items-center gap-2 mb-1">
+            <span className="px-2.5 py-0.5 rounded-full text-[12px] font-semibold tracking-wider uppercase bg-primary/10 text-primary border border-primary/20">
+              Raw Materials &amp; MRP
+            </span>
+            <span className="text-zinc-500 text-xs font-mono">&bull; Kitchen Store Issue &amp; Slips</span>
           </div>
-
-          {/* One-click Export Buttons */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={!activeRecipe || downloadingKR}
-              onClick={() => triggerSlipDownload('KITCHEN_REQ')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <ClipboardList className="w-4 h-4" />
-              {downloadingKR ? 'Generating...' : 'Kitchen Requisition (.xlsx)'}
-            </button>
-
-            <button
-              type="button"
-              disabled={!activeRecipe || downloadingSS}
-              onClick={() => triggerSlipDownload('STORE_SLIP')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary hover:bg-amber-400 text-black text-xs font-bold shadow-lg shadow-primary/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <ReceiptText className="w-4 h-4" />
-              {downloadingSS ? 'Generating...' : 'Store Slip (.xlsx)'}
-            </button>
-
-            <button
-              type="button"
-              disabled={!activeRecipe || downloadingKR || downloadingSS}
-              onClick={handleDownloadBoth}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-white text-xs font-semibold transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Download className="w-4 h-4 text-primary" />
-              Download Both
-            </button>
-            <button
-              type="button"
-              onClick={fetchRecipes}
-              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-300 hover:text-white text-xs font-semibold transition-all"
-              title="Refresh recipe list from Recipe Master"
-            >
-              <RefreshCw className="w-3.5 h-3.5 text-primary" />
-              Refresh ({recipes.length})
-            </button>
-          </div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
+            <FileSpreadsheet className="w-7 h-7 text-primary" />
+            Slip Issue
+          </h1>
+          <p className="text-zinc-400 text-xs sm:text-sm mt-1">
+            Issue kitchen stock and generate exact-format <strong className="text-emerald-400">Kitchen Requisition (Without Factor)</strong> &amp;{' '}
+            <strong className="text-primary">Store Slip (After Factor)</strong>.
+          </p>
         </div>
 
-        {/* Configuration Card */}
-        <div className="rounded-2xl border border-white/10 bg-[#0d0d0d]/90 p-5 sm:p-6 space-y-5 shadow-2xl backdrop-blur-xl">
-          {/* Row 1: Buyer, Search, Recipe Selector */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5 flex items-center gap-1.5">
-                <Building2 className="w-3.5 h-3.5 text-primary" />
-                Filter by Buyer
-              </label>
-              <select
-                value={selectedBuyer}
-                onChange={(e) => {
-                  setSelectedBuyer(e.target.value);
-                  setRecipeSearch('');
-                  setSelectedRecipeId('');
-                  setActiveRecipe(null);
-                }}
-                className="w-full bg-black border border-white/15 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-primary"
-              >
-                <option value="" className="bg-[#111111] text-white">
-                  All Buyers ({buyers.length}) — {recipes.length} Recipes
-                </option>
-                {buyers.map((b) => (
-                  <option key={b} value={b} className="bg-[#111111] text-white">
-                    {b}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5 flex items-center gap-1.5">
-                <Search className="w-3.5 h-3.5 text-primary" />
-                Search Recipe
-              </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  autoComplete="off"
-                  name="slip-recipe-search-filter"
-                  placeholder="Type product or buyer name..."
-                  value={recipeSearch}
-                  onChange={(e) => setRecipeSearch(e.target.value)}
-                  className="w-full bg-black border border-white/15 rounded-xl pl-3.5 pr-8 py-2.5 text-xs sm:text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-primary"
-                />
-                {recipeSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setRecipeSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
-                    title="Clear search"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-primary" />
-                Select Recipe / Product *
-              </label>
-              <select
-                value={selectedRecipeId}
-                onChange={(e) => handleSelectRecipe(e.target.value)}
-                className="w-full bg-black border border-primary/40 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white font-semibold focus:outline-none focus:border-primary"
-              >
-                <option value="" className="bg-[#111111] text-white">
-                  -- Choose Recipe ({filteredRecipes.length}) --
-                </option>
-                {filteredRecipes.map((r) => (
-                  <option key={r._id} value={r._id} className="bg-[#111111] text-white">
-                    {r.buyerName ? `[${r.buyerName}] ` : ''}
-                    {r.productName} ({formatQty(getRecipeStandardYieldKg(r))} kg)
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Row 2: Calculation Basis (By Batch / By Yield) + Slip Metadata */}
-          {activeRecipe && (
-            <div className="pt-4 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
-              {/* Toggle Basis */}
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                  Scale By
-                </label>
-                <div className="grid grid-cols-2 gap-1.5 bg-black p-1 rounded-xl border border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => handleCalcBasisChange('BATCH')}
-                    className={`py-2 rounded-lg text-xs font-bold transition-all ${
-                      calcBasis === 'BATCH'
-                        ? 'bg-primary text-black shadow-sm'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    By Batch
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCalcBasisChange('YIELD')}
-                    className={`py-2 rounded-lg text-xs font-bold transition-all ${
-                      calcBasis === 'YIELD'
-                        ? 'bg-emerald-500 text-black shadow-sm'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    By Yield
-                  </button>
-                </div>
-              </div>
-
-              {/* Batch or Yield Input */}
-              {calcBasis === 'BATCH' ? (
-                <div>
-                  <label className="block text-xs font-medium text-primary mb-1.5">
-                    No. of Batches
-                  </label>
-                  <input
-                    type="number"
-                    step="0.0001"
-                    min="0.0001"
-                    value={noOfBatches}
-                    onChange={(e) => setNoOfBatches(e.target.value)}
-                    className="w-full bg-black border border-primary/40 rounded-xl px-3.5 py-2 text-sm text-primary font-mono font-bold focus:outline-none focus:border-primary"
-                  />
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
-                      Recipe Yield (kg)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.0001"
-                      min="0.0001"
-                      value={recipeYield}
-                      onChange={(e) => setRecipeYield(e.target.value)}
-                      className="w-full bg-black border border-white/15 rounded-xl px-2.5 py-2 text-xs text-zinc-200 font-mono focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-emerald-400 mb-1.5">
-                      Given Yield (kg)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.0001"
-                      min="0.0001"
-                      value={givenYield}
-                      onChange={(e) => setGivenYield(e.target.value)}
-                      className="w-full bg-black border border-emerald-500/50 rounded-xl px-2.5 py-2 text-xs text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-400"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Date */}
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5 flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-primary" />
-                  Date (on Slip)
-                </label>
-                <input
-                  type="date"
-                  value={slipDate}
-                  onChange={(e) => setSlipDate(e.target.value)}
-                  className="w-full bg-black border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-primary"
-                />
-              </div>
-
-              {/* Issue Slip No */}
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5 flex items-center gap-1.5">
-                  <FileCheck2 className="w-3.5 h-3.5 text-primary" />
-                  Issue Slip No. (Optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. SLIP-01"
-                  value={issueSlipNo}
-                  onChange={(e) => setIssueSlipNo(e.target.value)}
-                  className="w-full bg-black border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder-zinc-600 focus:outline-none focus:border-primary"
-                />
-              </div>
-
-              {/* Batch No. (B.NO.) */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-medium text-zinc-400 flex items-center gap-1">
-                    <Hash className="w-3.5 h-3.5 text-primary" />
-                    Batch No. (B.NO.)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setBatchNo(buildAgBatchCode(slipDate))}
-                    className="text-[10px] font-mono text-primary hover:underline"
-                    title="Auto-fill AG{YY}{MonthLetter}{DD} batch code"
-                  >
-                    + {buildAgBatchCode(slipDate)}
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  placeholder={`e.g. ${buildAgBatchCode(slipDate)}`}
-                  value={batchNo}
-                  onChange={(e) => setBatchNo(e.target.value)}
-                  className="w-full bg-black border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono uppercase placeholder-zinc-600 focus:outline-none focus:border-primary"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Live Side-by-Side Slip Preview OR Clickable All Recipes Grid */}
-        {!activeRecipe ? (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-primary" />
-                Available Recipes ({filteredRecipes.length} of {recipes.length})
-              </h2>
-              {(selectedBuyer || recipeSearch) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedBuyer('');
-                    setRecipeSearch('');
-                  }}
-                  className="text-xs text-primary hover:underline font-semibold"
-                >
-                  Show All {recipes.length} Recipes
-                </button>
-              )}
-            </div>
-
-            {filteredRecipes.length === 0 ? (
-              <div className="rounded-2xl border border-white/10 bg-[#0d0d0d]/70 p-12 text-center space-y-2">
-                <FileSpreadsheet className="w-10 h-10 text-zinc-600 mx-auto mb-2" />
-                <p className="text-base font-bold text-zinc-300">No Matching Recipes Found</p>
-                <p className="text-xs text-zinc-500">
-                  Clear the buyer filter or search text above, or add recipes in Recipe Master &amp; BOM.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                {filteredRecipes.map((r) => (
-                  <button
-                    key={r._id}
-                    type="button"
-                    onClick={() => handleSelectRecipe(r._id)}
-                    className="text-left p-4 rounded-xl bg-[#0d0d0d]/90 hover:bg-[#16161b] border border-white/10 hover:border-primary/50 transition-all group space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-primary/15 text-primary border border-primary/30 truncate">
-                        {r.buyerName || 'General'}
-                      </span>
-                      <span className="text-[11px] font-mono text-zinc-400 shrink-0">
-                        {(r.ingredients || []).length} ing.
-                      </span>
-                    </div>
-                    <div className="text-sm font-bold text-white group-hover:text-primary transition-colors line-clamp-2">
-                      {r.productName}
-                    </div>
-                    <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between pt-1 border-t border-white/5">
-                      <span>Yield: {formatQty(getRecipeStandardYieldKg(r))} kg</span>
-                      <span className="text-primary opacity-70 group-hover:opacity-100">Open →</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="rounded-2xl border border-white/10 bg-[#0d0d0d]/90 overflow-hidden shadow-2xl">
-            <div className="px-5 py-4 bg-white/[0.03] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                  <span>{activeRecipe.productName}</span>
-                  {activeRecipe.buyerName && (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-primary/15 text-primary border border-primary/30">
-                      {activeRecipe.buyerName}
-                    </span>
-                  )}
-                </h2>
-                <p className="text-[11px] text-zinc-400 font-mono mt-0.5">
-                  {previewRows.length} Ingredients &bull; Target Batch Yield:{' '}
-                  <strong className="text-white">{formatQty(effectiveTargetYieldKg)} kg</strong> &bull;
-                  Kitchen Req = <span className="text-emerald-400">Edible Qty (No Factor)</span> &bull;
-                  Store Slip = <span className="text-primary">Gross Qty (After Loss Factor)</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleSelectRecipe('')}
-                className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs text-zinc-300 hover:text-white font-semibold transition-all"
-              >
-                All Recipes ({recipes.length})
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-[#141414] border-b border-white/10 text-zinc-400 font-mono">
-                    <th className="py-3.5 px-4 w-12 text-center">S.No</th>
-                    <th className="py-3.5 px-4">Ingredient / Material Description</th>
-                    <th className="py-3.5 px-3 text-center">AGPL Code</th>
-                    <th className="py-3.5 px-3 text-center text-orange-400">Loss Factor</th>
-                    <th className="py-3.5 px-4 text-right text-emerald-400 font-bold">
-                      Kitchen Requisition Qty
-                      <span className="block text-[10px] font-normal text-emerald-400/70">
-                        (Without Factor)
-                      </span>
-                    </th>
-                    <th className="py-3.5 px-4 text-right text-zinc-300">
-                      Store Slip Base (Col F)
-                      <span className="block text-[10px] font-normal text-zinc-500">
-                        (1-Batch After Factor)
-                      </span>
-                    </th>
-                    <th className="py-3.5 px-4 text-right text-primary font-bold">
-                      Store Slip Req Qty (Col G)
-                      <span className="block text-[10px] font-normal text-primary/70">
-                        (Scaled After Factor)
-                      </span>
-                    </th>
-                    <th className="py-3.5 px-3 text-center">Unit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {previewRows.map((row) => (
-                    <tr key={row.idx} className="hover:bg-white/[0.03] transition-colors">
-                      <td className="py-3 px-4 text-center font-mono text-zinc-500">{row.idx}</td>
-                      <td className="py-3 px-4 font-semibold text-white">{row.materialName}</td>
-                      <td className="py-3 px-3 text-center font-mono text-zinc-400">
-                        {row.materialCode || '—'}
-                      </td>
-                      <td className="py-3 px-3 text-center font-mono text-orange-400">
-                        {formatQty(row.lossFactor)}x
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-emerald-400">
-                        {formatQty(row.kitchenQtyKg)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono text-zinc-300">
-                        {formatQty(row.baseGrossKg)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-primary">
-                        {formatQty(row.storeScaledQtyKg)}
-                      </td>
-                      <td className="py-3 px-3 text-center font-mono text-zinc-400">{row.unit}</td>
-                    </tr>
-                  ))}
-
-                  {/* Totals Row */}
-                  <tr className="bg-[#141414] border-t-2 border-white/20 font-mono text-xs font-bold text-white">
-                    <td colSpan={4} className="py-3.5 px-4 text-primary uppercase">
-                      Total Ingredient Weight (Avg. Yield/Batch: {formatQty(effectiveTargetYieldKg)} kg)
-                    </td>
-                    <td className="py-3.5 px-4 text-right text-emerald-400">
-                      {formatQty(totals.kitchenTotal)} kg
-                    </td>
-                    <td className="py-3.5 px-4 text-right text-zinc-300">
-                      {formatQty(totals.storeBaseTotal)} kg
-                    </td>
-                    <td className="py-3.5 px-4 text-right text-primary">
-                      {formatQty(totals.storeScaledTotal)} kg
-                    </td>
-                    <td className="py-3.5 px-3 text-center text-zinc-400">kg</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+        {/* Full Kitchen Store Issue Workspace */}
+        <MaterialIssue
+          embedded
+          onSlipContextChange={handleSlipContextChange}
+          slipControls={slipControls}
+        />
       </div>
     </div>
   );

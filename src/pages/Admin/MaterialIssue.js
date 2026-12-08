@@ -83,7 +83,7 @@ const saveStoredIngHistory = (mapObj) => {
   }
 };
 
-const MaterialIssue = () => {
+const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipControls = null }) => {
   const navigate = useNavigate();
   const [orders, setOrders] = useState([]);
   const [recipes, setRecipes] = useState([]);
@@ -108,7 +108,6 @@ const MaterialIssue = () => {
   const [swapModalRowIdx, setSwapModalRowIdx] = useState(null);
   const [swapPopoverPos, setSwapPopoverPos] = useState({ top: 100, left: 100, width: 310 });
   const [swapSearch, setSwapSearch] = useState('');
-  const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(true);
   const [issuing, setIssuing] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
@@ -116,6 +115,32 @@ const MaterialIssue = () => {
   useEffect(() => {
     fetchInitialData();
   }, []);
+
+  useEffect(() => {
+    if (typeof onSlipContextChange === 'function') {
+      const resolvedRecipe = activeRecipe || activeOrder?.items?.[0]?.recipe || null;
+      onSlipContextChange({
+        activeRecipe: resolvedRecipe,
+        activeOrder,
+        calcBasis,
+        noOfBatches,
+        recipeYield,
+        givenYield,
+        issueDate,
+        issueItems
+      });
+    }
+  }, [
+    onSlipContextChange,
+    activeRecipe,
+    activeOrder,
+    calcBasis,
+    noOfBatches,
+    recipeYield,
+    givenYield,
+    issueDate,
+    issueItems
+  ]);
 
   const fetchInitialData = async () => {
     try {
@@ -809,7 +834,10 @@ const MaterialIssue = () => {
           closingStock: it.remainingStock !== undefined ? parseFloat(Number(it.remainingStock).toFixed(4)) : undefined,
           actualIssuedQty: parseFloat((Number(it.actualIssuedQty) || 0).toFixed(4))
         })),
-        notes: calcBasis === 'YIELD' && !notes.includes('Yield:') ? `${notes ? `${notes} | ` : ''}[Issued by Yield: ${format3Decimals(gYNum)}kg of ${format3Decimals(rYNum)}kg recipe yield]` : notes
+        notes:
+          calcBasis === 'YIELD'
+            ? `[Issued by Yield: ${format3Decimals(gYNum)}kg of ${format3Decimals(rYNum)}kg recipe yield]`
+            : ''
       };
 
       const res = await apiConnector(`${INVENTORY_MRP_URL}/material-issues`, 'POST', payload);
@@ -933,7 +961,6 @@ const MaterialIssue = () => {
         setActiveOrder(null);
         setIssueItems([]);
         setSubstitutedRmByRow({});
-        setNotes('');
         setNoOfBatches('1');
         setRecipeYield('');
         setGivenYield('');
@@ -947,28 +974,32 @@ const MaterialIssue = () => {
   };
 
   return (
-    <div className="w-full min-h-screen bg-black text-white py-6 px-4 sm:px-6 lg:px-8">
-      {/* Back to Dashboard */}
-      <button
-        onClick={() => navigate('/')}
-        className="inline-flex items-center gap-2 text-xs font-medium text-gray-400 hover:text-white transition-colors mb-6 group"
-      >
-        <ArrowLeft className="w-4 h-4 text-primary group-hover:-translate-x-1 transition-transform" />
-        Back to Dashboard
-      </button>
+    <div className={embedded ? 'w-full text-white' : 'w-full min-h-screen bg-black text-white py-6 px-4 sm:px-6 lg:px-8'}>
+      {!embedded && (
+        <>
+          {/* Back to Dashboard */}
+          <button
+            onClick={() => navigate('/')}
+            className="inline-flex items-center gap-2 text-xs font-medium text-gray-400 hover:text-white transition-colors mb-6 group"
+          >
+            <ArrowLeft className="w-4 h-4 text-primary group-hover:-translate-x-1 transition-transform" />
+            Back to Dashboard
+          </button>
 
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
-        <div>
-          <div className="flex items-center gap-3">
-            <UtensilsCrossed className="w-8 h-8 text-primary" />
-            <h1 className="text-3xl font-bold tracking-tight">Kitchen Store Issue</h1>
+          {/* Header */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
+            <div>
+              <div className="flex items-center gap-3">
+                <UtensilsCrossed className="w-8 h-8 text-primary" />
+                <h1 className="text-3xl font-bold tracking-tight">Kitchen Store Issue</h1>
+              </div>
+              <p className="text-gray-400 text-sm mt-1">
+                Hand off prep ingredients to kitchen kettles, track real-time warehouse available and remaining stock
+              </p>
+            </div>
           </div>
-          <p className="text-gray-400 text-sm mt-1">
-            Hand off prep ingredients to kitchen kettles, track real-time warehouse available and remaining stock
-          </p>
-        </div>
-      </div>
+        </>
+      )}
 
       {/* Issue Material Form */}
       <div className="bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
@@ -1106,7 +1137,11 @@ const MaterialIssue = () => {
 
           {/* Step 2: Form Controls */}
           {issueMode === 'RECIPE' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div
+              className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${
+                slipControls ? 'lg:grid-cols-[1fr_1.15fr_0.95fr_1.35fr]' : 'lg:grid-cols-3'
+              }`}
+            >
               <div>
                 <label className="block text-xs font-medium text-gray-300 mb-1 flex items-center gap-1">
                   <Users className="w-3 h-3 text-primary" />
@@ -1202,19 +1237,14 @@ const MaterialIssue = () => {
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">Remarks / Shift Notes</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Extra 2kg onion issued due to rot"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                />
-              </div>
+              {slipControls}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div
+              className={`grid grid-cols-1 gap-4 ${
+                slipControls ? 'md:grid-cols-[1.2fr_0.95fr_1.25fr]' : 'md:grid-cols-2'
+              }`}
+            >
               <div>
                 <label className="block text-xs font-medium text-gray-300 mb-1 flex items-center gap-1">
                   <Calendar className="w-3 h-3 text-primary" />
@@ -1286,16 +1316,7 @@ const MaterialIssue = () => {
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">Remarks / Shift Notes</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Extra 2kg onion issued due to rot"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                />
-              </div>
+              {slipControls}
             </div>
           )}
 
