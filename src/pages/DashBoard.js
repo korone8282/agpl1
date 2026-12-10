@@ -37,7 +37,7 @@ const items = [
     {name: "Pouch Stock", path: "Pouch"},
     {name: "Pouch Match", path: "Pouch-Match"},
     {name: "Product List", path: "ProductData"},
-    {name: "Packed List", path: "Left"},
+    {name: "FG Stock", path: "FG-Stock"},
     {name: "Filling List", path: "Filling-List"}
   ],
   [

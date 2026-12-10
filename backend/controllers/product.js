@@ -3,7 +3,192 @@ const Product = require('../models/productModel');
 const Dispatch = require('../models/dispatchModel');
 const Data = require('../models/dataModel');
 const UniversalPouch = require('../models/universalPouchModel');
-const { getActiveYear, getDaysInMonth } = require('../utils/appYear');
+const { DEFAULT_YEAR, getActiveYear, getDaysInMonth, isValidYear } = require('../utils/appYear');
+
+const LEGACY_BASE_YEAR = DEFAULT_YEAR; // 2026: original year stored in legacy `pouches` array
+
+function createDefaultYearMonths() {
+    const list = [];
+    for (let i = 1; i <= 12; i++) {
+        list.push({
+            month: String(i),
+            stock: 0,
+            prevBalance: 0,
+            remain: 0,
+            entries: []
+        });
+    }
+    return list;
+}
+
+function normalizeYearMonths(rawList) {
+    const base = createDefaultYearMonths();
+    if (!Array.isArray(rawList)) return base;
+    for (let i = 0; i < 12; i++) {
+        const src = rawList[i] || rawList.find((m) => Number(m?.month) === i + 1);
+        if (!src) continue;
+        base[i] = {
+            month: String(i + 1),
+            stock: Number(src.stock) || 0,
+            prevBalance: Number(src.prevBalance) || 0,
+            remain: Number(src.remain) || 0,
+            entries: Array.isArray(src.entries)
+                ? src.entries.map((e) => ({
+                    date: e?.date || '',
+                    quantity: Number(e?.quantity) || 0
+                }))
+                : []
+        };
+    }
+    return base;
+}
+
+function getYearlyMapValue(yearlyPouches, yearKey) {
+    if (!yearlyPouches) return null;
+    if (typeof yearlyPouches.get === 'function') {
+        return yearlyPouches.get(yearKey) || null;
+    }
+    return yearlyPouches[yearKey] || null;
+}
+
+function getYearlyMapKeys(yearlyPouches) {
+    if (!yearlyPouches) return [];
+    if (typeof yearlyPouches.keys === 'function') {
+        return Array.from(yearlyPouches.keys());
+    }
+    return Object.keys(yearlyPouches);
+}
+
+function ensureLegacyYearMigrated(doc) {
+    if (!doc) return;
+    if (!doc.yearlyPouches || typeof doc.yearlyPouches.set !== 'function') {
+        const existingObj = doc.yearlyPouches && typeof doc.yearlyPouches === 'object' ? doc.yearlyPouches : {};
+        doc.yearlyPouches = new Map(Object.entries(existingObj));
+    }
+    const legacyKey = String(LEGACY_BASE_YEAR);
+    const existingLegacy = doc.yearlyPouches.get(legacyKey);
+    if ((!existingLegacy || existingLegacy.length === 0) && Array.isArray(doc.pouches) && doc.pouches.length > 0) {
+        doc.yearlyPouches.set(legacyKey, normalizeYearMonths(doc.pouches));
+    }
+}
+
+function getStoredYearMonths(doc, year) {
+    const yearKey = String(year);
+    const fromMap = getYearlyMapValue(doc?.yearlyPouches, yearKey);
+    if (Array.isArray(fromMap) && fromMap.length > 0) {
+        return normalizeYearMonths(fromMap);
+    }
+    // Only fall back to legacy `pouches` for the original base year (2026) when `yearlyPouches["2026"]` hasn't been seeded yet
+    if (Number(year) === LEGACY_BASE_YEAR && Array.isArray(doc?.pouches) && doc.pouches.length > 0) {
+        return normalizeYearMonths(doc.pouches);
+    }
+    return createDefaultYearMonths();
+}
+
+function getYearSpanForDocs(docs, targetYear) {
+    const years = [Number(targetYear) || LEGACY_BASE_YEAR];
+    let hasLegacyPouches = false;
+    (docs || []).forEach((doc) => {
+        const keys = getYearlyMapKeys(doc?.yearlyPouches);
+        keys.forEach((k) => {
+            const n = Number(k);
+            if (isValidYear(n)) years.push(n);
+        });
+        if (Array.isArray(doc?.pouches) && doc.pouches.length > 0) {
+            hasLegacyPouches = true;
+        }
+    });
+    if (hasLegacyPouches) {
+        years.push(LEGACY_BASE_YEAR);
+    }
+    return {
+        minYear: Math.min(...years),
+        maxYear: Math.max(...years)
+    };
+}
+
+async function fetchFillingDocsByYearMonth(minYear, maxYear) {
+    const start = new Date(Date.UTC(minYear, 0, 1, 0, 0, 0, 0));
+    const end = new Date(Date.UTC(maxYear, 11, 31, 23, 59, 59, 999));
+    const allFillingDocs = await Data.find({
+        sectionMain: 'Filling',
+        createdAt: { $gte: start, $lte: end }
+    })
+        .select('sectionMain createdAt dataList.productName dataList.buyerName dataList.packSize dataList.pouchQuantity dataList.empty')
+        .lean();
+
+    const docsByYearMonth = new Map();
+    for (const doc of allFillingDocs) {
+        if (!doc.createdAt) continue;
+        const dt = new Date(doc.createdAt);
+        const y = dt.getUTCFullYear();
+        const mIdx = dt.getUTCMonth();
+        const key = `${y}-${mIdx}`;
+        if (!docsByYearMonth.has(key)) {
+            docsByYearMonth.set(key, []);
+        }
+        docsByYearMonth.get(key).push(doc);
+    }
+    return docsByYearMonth;
+}
+
+function computeMultiYearLedgerForDoc(doc, docsByYearMonth, minYear, maxYear, isUniversalModel = false) {
+    const byYear = {};
+    let runningBalance = 0;
+    const pName = isUniversalModel ? '' : doc.name;
+    const pBuyer = doc.buyer || '';
+    const pType = isUniversalModel ? 'universal' : (doc.pouchType || 'exclusive');
+    const pSize = doc.packSize || '';
+
+    for (let y = minYear; y <= maxYear; y++) {
+        const storedMonths = getStoredYearMonths(doc, y);
+        const computedMonths = [];
+        for (let mIdx = 0; mIdx < 12; mIdx++) {
+            const prevBalance = runningBalance;
+            const stockIn = Number(storedMonths[mIdx]?.stock) || 0;
+            const entries = storedMonths[mIdx]?.entries || [];
+            const monthDocs = docsByYearMonth.get(`${y}-${mIdx}`) || [];
+            const { filled, waste } = sumFillingUsage(monthDocs, pName, pBuyer, pType, pSize);
+            const remain = prevBalance + stockIn - filled - waste;
+            runningBalance = remain;
+            computedMonths.push({
+                month: String(mIdx + 1),
+                stock: stockIn,
+                prevBalance,
+                filled,
+                waste,
+                remain,
+                entries
+            });
+        }
+        byYear[y] = computedMonths;
+    }
+    return byYear;
+}
+
+function stripMonthForPersistence(m) {
+    return {
+        month: String(m.month),
+        stock: Number(m.stock) || 0,
+        prevBalance: Number(m.prevBalance) || 0,
+        remain: Number(m.remain) || 0,
+        entries: Array.isArray(m.entries)
+            ? m.entries.map((e) => ({ date: e?.date || '', quantity: Number(e?.quantity) || 0 }))
+            : []
+    };
+}
+
+function persistLedgerToDoc(doc, byYear, activeYear) {
+    ensureLegacyYearMigrated(doc);
+    Object.keys(byYear).forEach((yStr) => {
+        const months = byYear[yStr].map(stripMonthForPersistence);
+        doc.yearlyPouches.set(String(yStr), months);
+    });
+    const activeMonths = (byYear[activeYear] || createDefaultYearMonths()).map(stripMonthForPersistence);
+    doc.pouches = activeMonths;
+    doc.markModified('yearlyPouches');
+    doc.markModified('pouches');
+}
 
 exports.createProduct = async(req,res) => {
 try {
@@ -27,18 +212,17 @@ try {
         name,
     })
 
+    const activeYear = await getActiveYear(req);
+    const defaultMonths = createDefaultYearMonths();
     for(let i=0; i<12;i++){
-        newProduct.pouches.push({
-            month:i+1,
-            stock:0,
-            remain:0,
-        })
+        newProduct.pouches.push(defaultMonths[i]);
         newProduct.dispatched.push({
             month:i+1,
             dispatch:0,
             balance:0,
         })
     }
+    newProduct.yearlyPouches = new Map([[String(activeYear), defaultMonths.map((m) => ({ ...m }))]]);
 
     await newProduct.save();
 
@@ -123,12 +307,34 @@ exports.deleteProduct = async(req,res) => {
 
 exports.productList = async(req,res) => {
             try {
-    
-                const products = await Product.find({});
+                const includeLedger = req.query.withPouchLedger === 'true' || req.query.withPouchLedger === '1';
+                if (!includeLedger) {
+                    const products = await Product.find({});
+                    return res.status(200).json({
+                        success: true,
+                        data: products,
+                    });
+                }
+
+                const activeYear = await getActiveYear(req);
+                const products = await Product.find({}).lean();
+                const { minYear } = getYearSpanForDocs(products, activeYear);
+                const docsByYearMonth = await fetchFillingDocsByYearMonth(minYear, activeYear);
+
+                const enriched = products.map((p) => {
+                    const byYear = computeMultiYearLedgerForDoc(p, docsByYearMonth, minYear, activeYear, false);
+                    const yearMonths = (byYear[activeYear] || createDefaultYearMonths()).map(stripMonthForPersistence);
+                    return {
+                        ...p,
+                        activeYear,
+                        pouches: yearMonths
+                    };
+                });
 
                 res.status(200).json({
                     success:true,
-                    data:products,    
+                    year: activeYear,
+                    data:enriched,    
                 });
             
             } catch (error) {
@@ -273,7 +479,7 @@ function sumFillingUsage(existData, productName, buyerName, pouchType = 'exclusi
 exports.updatePouches = async(req,res) => {
     try {
         const existProduct = await Product.findOne({_id:req.params.id});
-        const {buyer,pouches,month,product,mode,date} = req.body;
+        const {pouches,month,mode,date,year} = req.body;
         const monthIndex = Number(month) - 1;
         const qty = parseInt(pouches, 10);
 
@@ -289,14 +495,15 @@ exports.updatePouches = async(req,res) => {
             return res.status(400).json({ message: "Invalid pouch count" });
         }
 
-        const activeYear = await getActiveYear(req);
-        const daysInMonth = getDaysInMonth(activeYear, Number(month));
-        const startDate = new Date(Date.UTC(activeYear, monthIndex, 1, 0, 0, 0, 0));
-        const endDate = new Date(Date.UTC(activeYear, monthIndex, daysInMonth, 23, 59, 59, 999));
+        if (monthIndex < 0 || monthIndex > 11) {
+            return res.status(400).json({ message: "Invalid month" });
+        }
 
-        const existData = await Data.find({
-            createdAt: { $gte: startDate, $lte: endDate }
-        });
+        if (mode === "add" && !date) {
+            return res.status(400).json({ message: "Date is required to add pouches" });
+        }
+
+        const activeYear = isValidYear(year) ? Number(year) : await getActiveYear(req);
 
         const isUniversal = existProduct.pouchType === 'universal' && existProduct.packSize;
         const targetSize = normalizePackSize(existProduct.packSize);
@@ -313,34 +520,33 @@ exports.updatePouches = async(req,res) => {
             })
             : [existProduct];
 
+        // First migrate legacy 2026 data and apply the stock update for activeYear / monthIndex
         for (const prod of sharedProducts) {
-            const pouchMonth = prod.pouches[monthIndex];
+            ensureLegacyYearMigrated(prod);
+            const yearMonths = getStoredYearMonths(prod, activeYear);
+            const pouchMonth = yearMonths[monthIndex];
             if (!Array.isArray(pouchMonth.entries)) {
                 pouchMonth.entries = [];
             }
 
             if (mode === "add") {
-                if (!date) {
-                    return res.status(400).json({ message: "Date is required to add pouches" });
-                }
                 pouchMonth.stock = (Number(pouchMonth.stock) || 0) + qty;
                 pouchMonth.entries.push({ date, quantity: qty });
             } else {
                 pouchMonth.stock = qty;
             }
 
-            const { filled, waste } = sumFillingUsage(
-                existData,
-                prod.name,
-                prod.buyer,
-                prod.pouchType,
-                prod.packSize
-            );
+            prod.yearlyPouches.set(String(activeYear), yearMonths);
+            prod.markModified('yearlyPouches');
+        }
 
-            const prevBalance = monthIndex === 0
-                ? 0
-                : (Number(prod.pouches[monthIndex - 1]?.remain) || 0);
-            pouchMonth.remain = prevBalance + (Number(pouchMonth.stock) || 0) - filled - waste;
+        // Recompute full multi-year carryover chain across all years so Dec -> Jan propagates automatically
+        const { minYear, maxYear } = getYearSpanForDocs(sharedProducts, activeYear);
+        const docsByYearMonth = await fetchFillingDocsByYearMonth(minYear, maxYear);
+
+        for (const prod of sharedProducts) {
+            const byYear = computeMultiYearLedgerForDoc(prod, docsByYearMonth, minYear, maxYear, false);
+            persistLedgerToDoc(prod, byYear, activeYear);
             await prod.save();
         }
 
@@ -358,10 +564,15 @@ exports.updatePouches = async(req,res) => {
                     pouches: UniversalPouch.createDefaultMonths()
                 });
             }
-            const uMonth = uPouch.pouches[monthIndex];
-            uMonth.stock = existProduct.pouches[monthIndex].stock;
-            uMonth.entries = existProduct.pouches[monthIndex].entries;
-            uMonth.remain = existProduct.pouches[monthIndex].remain;
+            const refProd = sharedProducts[0];
+            ensureLegacyYearMigrated(uPouch);
+            const refYearMonths = getStoredYearMonths(refProd, activeYear);
+            const uYearMonths = getStoredYearMonths(uPouch, activeYear);
+            uYearMonths[monthIndex].stock = refYearMonths[monthIndex].stock;
+            uYearMonths[monthIndex].entries = refYearMonths[monthIndex].entries;
+            uPouch.yearlyPouches.set(String(activeYear), uYearMonths);
+            const uByYear = computeMultiYearLedgerForDoc(uPouch, docsByYearMonth, minYear, maxYear, true);
+            persistLedgerToDoc(uPouch, uByYear, activeYear);
             await uPouch.save();
         }
 
@@ -372,22 +583,53 @@ exports.updatePouches = async(req,res) => {
     }
 };
 
+exports.syncAllProductsPouchLedger = async (targetYear) => {
+    const activeYear = isValidYear(targetYear) ? Number(targetYear) : await getActiveYear();
+    const [products, universalPouches] = await Promise.all([
+        Product.find({}),
+        UniversalPouch.find({})
+    ]);
+
+    const { minYear, maxYear } = getYearSpanForDocs([...products, ...universalPouches], activeYear);
+    const docsByYearMonth = await fetchFillingDocsByYearMonth(minYear, maxYear);
+
+    for (const prod of products) {
+        const byYear = computeMultiYearLedgerForDoc(prod, docsByYearMonth, minYear, maxYear, false);
+        persistLedgerToDoc(prod, byYear, activeYear);
+    }
+    for (const uPouch of universalPouches) {
+        const byYear = computeMultiYearLedgerForDoc(uPouch, docsByYearMonth, minYear, maxYear, true);
+        persistLedgerToDoc(uPouch, byYear, activeYear);
+    }
+
+    await Promise.all([
+        ...products.map((p) => p.save()),
+        ...universalPouches.map((u) => u.save())
+    ]);
+};
+
 exports.updaterOne = async(req,res) => {
     try {
         const activeYear = await getActiveYear(req);
-        const existProduct = await Product.find({});
+        const [existProduct, universalPouches] = await Promise.all([
+            Product.find({}),
+            UniversalPouch.find({})
+        ]);
+
         const startOfYear = new Date(Date.UTC(activeYear, 0, 1, 0, 0, 0, 0));
         const endOfYear = new Date(Date.UTC(activeYear, 11, 31, 23, 59, 59, 999));
 
-        const allYearData = await Data.find({
-            createdAt: {
-                $gte: startOfYear,
-                $lte: endOfYear
-            }
-        });
+        const { minYear, maxYear } = getYearSpanForDocs([...existProduct, ...universalPouches], activeYear);
+
+        const [allYearDispatchData, docsByYearMonth] = await Promise.all([
+            Data.find({
+                createdAt: { $gte: startOfYear, $lte: endOfYear }
+            }).lean(),
+            fetchFillingDocsByYearMonth(minYear, maxYear)
+        ]);
 
         const docsByMonth = Array.from({ length: 12 }, () => []);
-        for (const doc of allYearData) {
+        for (const doc of allYearDispatchData) {
             const mIdx = new Date(doc.createdAt).getUTCMonth();
             if (mIdx >= 0 && mIdx < 12) {
                 docsByMonth[mIdx].push(doc);
@@ -410,23 +652,25 @@ exports.updaterOne = async(req,res) => {
                     0
                 );
 
-                newProduct.dispatched[mIdx].balance =
-                    packedSum - (newProduct.dispatched[mIdx]?.dispatch ? Number(newProduct.dispatched[mIdx].dispatch) : 0);
-
-                const { filled, waste } = sumFillingUsage(
-                    existData,
-                    newProduct.name,
-                    newProduct.buyer,
-                    newProduct.pouchType,
-                    newProduct.packSize
-                );
-                const stock = Number(newProduct.pouches[mIdx]?.stock) || 0;
-                const prevBalance = mIdx === 0 ? 0 : (Number(newProduct.pouches[mIdx - 1]?.remain) || 0);
-                newProduct.pouches[mIdx].remain = prevBalance + stock - filled - waste;
+                if (newProduct.dispatched?.[mIdx]) {
+                    newProduct.dispatched[mIdx].balance =
+                        packedSum - (newProduct.dispatched[mIdx]?.dispatch ? Number(newProduct.dispatched[mIdx].dispatch) : 0);
+                }
             }
+
+            const byYear = computeMultiYearLedgerForDoc(newProduct, docsByYearMonth, minYear, maxYear, false);
+            persistLedgerToDoc(newProduct, byYear, activeYear);
         }
 
-        await Promise.all(existProduct.map((p) => p.save()));
+        for (const uPouch of universalPouches) {
+            const byYear = computeMultiYearLedgerForDoc(uPouch, docsByYearMonth, minYear, maxYear, true);
+            persistLedgerToDoc(uPouch, byYear, activeYear);
+        }
+
+        await Promise.all([
+            ...existProduct.map((p) => p.save()),
+            ...universalPouches.map((u) => u.save())
+        ]);
 
         res.status(200).json({ success: true });
     } catch (error) {
@@ -438,24 +682,23 @@ exports.updaterOne = async(req,res) => {
 exports.getPouchSummary = async (req, res) => {
     try {
         const month = Number(req.query.month) || (new Date().getMonth() + 1);
-        const monthIndex = month - 1;
+        const monthIndex = Math.max(0, Math.min(11, month - 1));
 
         const activeYear = await getActiveYear(req);
-        const daysInMonth = getDaysInMonth(activeYear, month);
-        const startDate = new Date(Date.UTC(activeYear, monthIndex, 1, 0, 0, 0, 0));
-        const endDate = new Date(Date.UTC(activeYear, monthIndex, daysInMonth, 23, 59, 59, 999));
+        const products = await Product.find({}).lean();
+        const { minYear } = getYearSpanForDocs(products, activeYear);
+        const docsByYearMonth = await fetchFillingDocsByYearMonth(minYear, activeYear);
 
-        const existData = await Data.find({
-            createdAt: { $gte: startDate, $lte: endDate }
-        });
-
-        const products = await Product.find({});
         const productSummaries = products.map((p) => {
-            const pouchMonth = p.pouches?.[monthIndex] || { stock: 0, remain: 0, entries: [] };
-            const prevBalance = monthIndex === 0 ? 0 : (Number(p.pouches?.[monthIndex - 1]?.remain) || 0);
-            const stockIn = Number(pouchMonth.stock) || 0;
-            const { filled, waste } = sumFillingUsage(existData, p.name, p.buyer, p.pouchType, p.packSize);
-            const currentBalance = prevBalance + stockIn - filled - waste;
+            const byYear = computeMultiYearLedgerForDoc(p, docsByYearMonth, minYear, activeYear, false);
+            const mData = byYear[activeYear]?.[monthIndex] || {
+                stock: 0,
+                prevBalance: 0,
+                filled: 0,
+                waste: 0,
+                remain: 0,
+                entries: []
+            };
 
             return {
                 _id: p._id,
@@ -464,13 +707,13 @@ exports.getPouchSummary = async (req, res) => {
                 pouchType: p.pouchType || 'exclusive',
                 packSize: p.packSize || '',
                 universalPouchName: p.universalPouchName || '',
-                stockIn,
-                prevBalance,
-                filled,
-                waste,
-                currentBalance,
-                remain: currentBalance,
-                entries: pouchMonth.entries || []
+                stockIn: mData.stock,
+                prevBalance: mData.prevBalance,
+                filled: mData.filled,
+                waste: mData.waste,
+                currentBalance: mData.remain,
+                remain: mData.remain,
+                entries: mData.entries || []
             };
         });
 
@@ -503,6 +746,7 @@ exports.getPouchSummary = async (req, res) => {
 
         res.status(200).json({
             success: true,
+            year: activeYear,
             month,
             products: productSummaries,
             universalPools: Array.from(universalPoolsMap.values())
@@ -543,7 +787,7 @@ exports.updatePouchConfig = async (req, res) => {
 
 exports.updateUniversalPouch = async (req, res) => {
     try {
-        const { packSize, buyer, pouches, month, mode, date } = req.body;
+        const { packSize, buyer, pouches, month, mode, date, year } = req.body;
         const monthIndex = Number(month) - 1;
         const qty = parseInt(pouches, 10);
         const normSize = normalizePackSize(packSize);
@@ -551,15 +795,14 @@ exports.updateUniversalPouch = async (req, res) => {
         if (!normSize) {
             return res.status(400).json({ success: false, message: 'Pack size is required' });
         }
+        if (monthIndex < 0 || monthIndex > 11) {
+            return res.status(400).json({ success: false, message: 'Invalid month' });
+        }
+        if (mode === 'add' && !date) {
+            return res.status(400).json({ success: false, message: 'Date is required to add pouches' });
+        }
 
-        const activeYear = await getActiveYear(req);
-        const daysInMonth = getDaysInMonth(activeYear, month);
-        const startDate = new Date(Date.UTC(activeYear, monthIndex, 1, 0, 0, 0, 0));
-        const endDate = new Date(Date.UTC(activeYear, monthIndex, daysInMonth, 23, 59, 59, 999));
-
-        const existData = await Data.find({
-            createdAt: { $gte: startDate, $lte: endDate }
-        });
+        const activeYear = isValidYear(year) ? Number(year) : await getActiveYear(req);
 
         let uPouch = await UniversalPouch.findOne({
             packSize: normSize,
@@ -574,21 +817,19 @@ exports.updateUniversalPouch = async (req, res) => {
             });
         }
 
-        const uMonth = uPouch.pouches[monthIndex];
+        ensureLegacyYearMigrated(uPouch);
+        const uYearMonths = getStoredYearMonths(uPouch, activeYear);
+        const uMonth = uYearMonths[monthIndex];
         if (!Array.isArray(uMonth.entries)) uMonth.entries = [];
 
         if (mode === 'add') {
-            if (!date) return res.status(400).json({ success: false, message: 'Date is required to add pouches' });
             uMonth.stock = (Number(uMonth.stock) || 0) + qty;
             uMonth.entries.push({ date, quantity: qty });
         } else {
             uMonth.stock = qty;
         }
-
-        const { filled, waste } = sumFillingUsage(existData, '', buyer, 'universal', normSize);
-        const prevBalance = monthIndex === 0 ? 0 : (Number(uPouch.pouches[monthIndex - 1]?.remain) || 0);
-        uMonth.remain = prevBalance + (Number(uMonth.stock) || 0) - filled - waste;
-        await uPouch.save();
+        uPouch.yearlyPouches.set(String(activeYear), uYearMonths);
+        uPouch.markModified('yearlyPouches');
 
         const query = {
             pouchType: 'universal',
@@ -598,9 +839,24 @@ exports.updateUniversalPouch = async (req, res) => {
         const matchingProducts = await Product.find(query);
 
         for (const prod of matchingProducts) {
-            prod.pouches[monthIndex].stock = uMonth.stock;
-            prod.pouches[monthIndex].entries = uMonth.entries;
-            prod.pouches[monthIndex].remain = uMonth.remain;
+            ensureLegacyYearMigrated(prod);
+            const pYearMonths = getStoredYearMonths(prod, activeYear);
+            pYearMonths[monthIndex].stock = uMonth.stock;
+            pYearMonths[monthIndex].entries = uMonth.entries;
+            prod.yearlyPouches.set(String(activeYear), pYearMonths);
+            prod.markModified('yearlyPouches');
+        }
+
+        const { minYear, maxYear } = getYearSpanForDocs([uPouch, ...matchingProducts], activeYear);
+        const docsByYearMonth = await fetchFillingDocsByYearMonth(minYear, maxYear);
+
+        const uByYear = computeMultiYearLedgerForDoc(uPouch, docsByYearMonth, minYear, maxYear, true);
+        persistLedgerToDoc(uPouch, uByYear, activeYear);
+        await uPouch.save();
+
+        for (const prod of matchingProducts) {
+            const pByYear = computeMultiYearLedgerForDoc(prod, docsByYearMonth, minYear, maxYear, false);
+            persistLedgerToDoc(prod, pByYear, activeYear);
             await prod.save();
         }
 

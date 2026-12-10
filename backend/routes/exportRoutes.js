@@ -5,13 +5,17 @@ const {createData,
        deleteExport, 
        readExport, 
        readData,
-       updateContainer} = require('../controllers/container');
+       updateContainer,
+       dispatchContainer,
+       getDispatchedHistory} = require('../controllers/container');
 
 router.get("/list",readAll);
-router.route("/:name").post(createData);
+router.get("/dispatched-history", getDispatchedHistory);
+router.put("/dispatch/:exportId", dispatchContainer);
 router.put("/update/:exportId", updateContainer);
+router.put("/read",readData);
+router.route("/:name").post(createData);
 router.delete("/:exportId",deleteExport);
 router.get("/:exportId",readExport);
-router.put("/read",readData);
 
 module.exports = router;

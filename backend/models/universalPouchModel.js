@@ -1,5 +1,33 @@
 const mongoose = require('mongoose');
 
+const universalPouchMonthSchema = new mongoose.Schema({
+    month: {
+        type: String,
+        required: true
+    },
+    stock: {
+        type: Number,
+        default: 0
+    },
+    prevBalance: {
+        type: Number,
+        default: 0
+    },
+    remain: {
+        type: Number,
+        default: 0
+    },
+    entries: [{
+        date: {
+            type: String
+        },
+        quantity: {
+            type: Number,
+            default: 0
+        }
+    }]
+}, { _id: false });
+
 const universalPouchSchema = new mongoose.Schema({
     name: {
         type: String,
@@ -16,29 +44,12 @@ const universalPouchSchema = new mongoose.Schema({
         default: '',
         trim: true
     },
-    pouches: [{
-        month: {
-            type: String,
-            required: true
-        },
-        stock: {
-            type: Number,
-            default: 0
-        },
-        remain: {
-            type: Number,
-            default: 0
-        },
-        entries: [{
-            date: {
-                type: String
-            },
-            quantity: {
-                type: Number,
-                default: 0
-            }
-        }]
-    }],
+    pouches: [universalPouchMonthSchema],
+    yearlyPouches: {
+        type: Map,
+        of: [universalPouchMonthSchema],
+        default: {}
+    },
     createdAt: {
         type: Date,
         default: Date.now
@@ -52,6 +63,7 @@ universalPouchSchema.statics.createDefaultMonths = function () {
         list.push({
             month: String(i),
             stock: 0,
+            prevBalance: 0,
             remain: 0,
             entries: []
         });

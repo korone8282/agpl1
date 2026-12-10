@@ -324,13 +324,11 @@ const PurchasePlanner = () => {
       const ords = orderRes.data?.success ? orderRes.data.data : [];
       setOrders(ords);
 
-      const initialBatches = new Set(ords.map((o) => o._id));
+      // By default, do not pre-select any production orders or buyer orders
+      const initialBatches = new Set();
       setSelectedBatchIds(initialBatches);
 
-      // If no batches exist yet, but buyer orders exist, select all buyer orders
-      const initialBuyerOrders = (ords.length === 0 && bos.length > 0)
-        ? new Set(bos.map((b) => b._id))
-        : new Set();
+      const initialBuyerOrders = new Set();
       setSelectedBuyerOrderIds(initialBuyerOrders);
 
       await runMrpCalculation(initialBatches, initialBuyerOrders);

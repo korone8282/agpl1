@@ -92,9 +92,6 @@ const RecipeMaster = () => {
 
       if (res.data?.success) {
         setRecipes(res.data.data);
-        if (res.data.data.length > 0 && !expandedRecipe) {
-          setExpandedRecipe(res.data.data[0]._id);
-        }
       }
 
       // Collect unique buyers from category endpoint and recipes

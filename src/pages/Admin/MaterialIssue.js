@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   UtensilsCrossed,
   CheckCircle2,
@@ -43,6 +43,40 @@ const getRecipeStandardYieldKg = (rec) => {
     if (sumKg > 0) return parseFloat(sumKg.toFixed(4));
   }
   return 100;
+};
+
+// Same pouch-per-batch logic as Purchase Planner
+const getNominalPouchYield = (rec, packSizeVal) => {
+  if (!rec) return 250;
+  const pSize = Number(packSizeVal);
+  if (Number(rec.batchCookedWeightKg) > 0 && pSize > 0) {
+    return Number(rec.batchCookedWeightKg) / pSize;
+  }
+  const stdY = getRecipeStandardYieldKg(rec);
+  if (stdY > 0 && pSize > 0) {
+    return stdY / pSize;
+  }
+  return Number(rec.nominalBatchYieldPouches) || 250;
+};
+
+const getRecipePackSizes = (rec) => {
+  if (!rec || !Array.isArray(rec.packSizes)) return [];
+  const seen = new Set();
+  const list = [];
+  rec.packSizes.forEach((ps) => {
+    const n = Number(ps);
+    if (!isNaN(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      list.push(n);
+    }
+  });
+  return list;
+};
+
+const formatPackSizeOption = (ps) => {
+  const n = Number(ps);
+  if (isNaN(n) || n <= 0) return String(ps || '');
+  return n >= 1 ? `${n} kg` : `${Math.round(n * 1000)} g`;
 };
 
 const isNonStandardUnit = (unit) => {
@@ -94,13 +128,20 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
   const [orderDateFilter, setOrderDateFilter] = useState('TODAY'); // 'TODAY', 'TOMORROW', 'ALL'
   const [selectedBuyer, setSelectedBuyer] = useState('');
   const [selectedRecipeId, setSelectedRecipeId] = useState('');
+  const [recipeSearch, setRecipeSearch] = useState('');
+  const [recipeDropdownOpen, setRecipeDropdownOpen] = useState(false);
+  const [recipeSearchDirty, setRecipeSearchDirty] = useState(false);
+  const [recipeHighlightIdx, setRecipeHighlightIdx] = useState(0);
+  const recipeComboboxRef = useRef(null);
   const [selectedOrderId, setSelectedOrderId] = useState('');
   const [activeRecipe, setActiveRecipe] = useState(null);
   const [activeOrder, setActiveOrder] = useState(null);
-  const [calcBasis, setCalcBasis] = useState('BATCH'); // 'BATCH' or 'YIELD'
+  const [calcBasis, setCalcBasis] = useState('BATCH'); // 'BATCH', 'YIELD', or 'POUCHES'
   const [noOfBatches, setNoOfBatches] = useState('1');
   const [recipeYield, setRecipeYield] = useState('');
   const [givenYield, setGivenYield] = useState('');
+  const [pouchPackSize, setPouchPackSize] = useState('');
+  const [targetPouches, setTargetPouches] = useState('');
   const [issueDate, setIssueDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [issueItems, setIssueItems] = useState([]);
   const [substitutedRmByRow, setSubstitutedRmByRow] = useState({});
@@ -117,6 +158,30 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
   }, []);
 
   useEffect(() => {
+    const handleOutside = (e) => {
+      if (recipeComboboxRef.current && !recipeComboboxRef.current.contains(e.target)) {
+        setRecipeDropdownOpen(false);
+        setRecipeSearchDirty(false);
+        if (activeRecipe) {
+          setRecipeSearch(
+            `${activeRecipe.productName}${activeRecipe.buyerName ? ` (${activeRecipe.buyerName})` : ''}`
+          );
+        } else if (!selectedRecipeId) {
+          setRecipeSearch('');
+        }
+      }
+    };
+    if (recipeDropdownOpen) {
+      document.addEventListener('mousedown', handleOutside);
+      document.addEventListener('touchstart', handleOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [recipeDropdownOpen, activeRecipe, selectedRecipeId]);
+
+  useEffect(() => {
     if (typeof onSlipContextChange === 'function') {
       const resolvedRecipe = activeRecipe || activeOrder?.items?.[0]?.recipe || null;
       onSlipContextChange({
@@ -126,6 +191,8 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
         noOfBatches,
         recipeYield,
         givenYield,
+        pouchPackSize,
+        targetPouches,
         issueDate,
         issueItems
       });
@@ -138,6 +205,8 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
     noOfBatches,
     recipeYield,
     givenYield,
+    pouchPackSize,
+    targetPouches,
     issueDate,
     issueItems
   ]);
@@ -166,9 +235,22 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
 
   const buyers = Array.from(new Set(recipes.map((r) => r.buyerName?.trim()).filter(Boolean))).sort();
 
-  const filteredRecipes = selectedBuyer
+  const filteredRecipes = (selectedBuyer
     ? recipes.filter((r) => (r.buyerName || '').trim().toLowerCase() === selectedBuyer.trim().toLowerCase())
-    : recipes;
+    : recipes
+  )
+    .slice()
+    .sort((a, b) => (a.productName || '').localeCompare(b.productName || ''));
+
+  const suggestedRecipes =
+    recipeSearchDirty && recipeSearch.trim()
+      ? filteredRecipes.filter((r) => {
+          const q = recipeSearch.trim().toLowerCase();
+          const pName = (r.productName || '').toLowerCase();
+          const bName = (r.buyerName || '').toLowerCase();
+          return pName.includes(q) || bName.includes(q) || `${pName} (${bName})`.includes(q);
+        })
+      : filteredRecipes;
 
   const isToday = (dateStr) => {
     if (!dateStr) return false;
@@ -208,6 +290,9 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
   const handleModeSwitch = (newMode) => {
     setIssueMode(newMode);
     setSelectedRecipeId('');
+    setRecipeSearch('');
+    setRecipeDropdownOpen(false);
+    setRecipeSearchDirty(false);
     setSelectedOrderId('');
     setActiveRecipe(null);
     setActiveOrder(null);
@@ -216,25 +301,38 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
     setNoOfBatches('1');
     setRecipeYield('');
     setGivenYield('');
+    setPouchPackSize('');
+    setTargetPouches('');
   };
 
   const handleRecipeSelect = (recId) => {
     setSelectedRecipeId(recId);
     setSubstitutedRmByRow({});
+    setRecipeDropdownOpen(false);
+    setRecipeSearchDirty(false);
     if (!recId) {
       setActiveRecipe(null);
+      setRecipeSearch('');
       setIssueItems([]);
       setRecipeYield('');
       setGivenYield('');
+      setPouchPackSize('');
+      setTargetPouches('');
       return;
     }
     const rec = recipes.find((r) => r._id === recId);
     setActiveRecipe(rec);
+    setRecipeSearch(rec ? `${rec.productName}${rec.buyerName ? ` (${rec.buyerName})` : ''}` : '');
     setActiveOrder(null);
     setSelectedOrderId('');
     const stdYield = getRecipeStandardYieldKg(rec);
+    const recPackSizes = getRecipePackSizes(rec);
+    const defPackSize = recPackSizes.length > 0 ? String(recPackSizes[0]) : '';
+    const nomPouches = getNominalPouchYield(rec, defPackSize);
     setRecipeYield(String(stdYield));
     setGivenYield(String(stdYield));
+    setPouchPackSize(defPackSize);
+    setTargetPouches(nomPouches > 0 ? String(Math.round(nomPouches)) : '');
     setNoOfBatches('1'); // single batch by default
     recalculateIssueItems(rec, null, 1, rawMaterials, calcBasis, stdYield, stdYield, {});
   };
@@ -247,19 +345,36 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       setIssueItems([]);
       setRecipeYield('');
       setGivenYield('');
+      setPouchPackSize('');
+      setTargetPouches('');
       return;
     }
     const ord = orders.find((o) => o._id === ordId);
     setActiveRecipe(null);
     setActiveOrder(ord);
     setSelectedRecipeId('');
-    const batchCount = ord?.items?.[0]?.batches ? String(ord.items[0].batches) : '1';
+    const firstItem = ord?.items?.[0];
+    const batchCount = firstItem?.batches ? String(firstItem.batches) : '1';
     const bNum = parseFloat(batchCount) || 1;
-    const ordRec = ord?.items?.[0]?.recipe;
+    const ordRec = firstItem?.recipe;
     const stdYield = getRecipeStandardYieldKg(ordRec);
     const targetOrderYield = parseFloat((stdYield * bNum).toFixed(4));
+    const ordRecPackSizes = getRecipePackSizes(ordRec);
+    const defPackSize = firstItem?.packSize
+      ? String(firstItem.packSize)
+      : ordRecPackSizes.length > 0
+      ? String(ordRecPackSizes[0])
+      : '';
+    const nomPouches = getNominalPouchYield(ordRec, defPackSize);
+    const defPouches = firstItem?.targetPouches
+      ? String(firstItem.targetPouches)
+      : nomPouches > 0
+      ? String(Math.round(bNum * nomPouches))
+      : '';
     setRecipeYield(String(stdYield));
     setGivenYield(String(targetOrderYield));
+    setPouchPackSize(defPackSize);
+    setTargetPouches(defPouches);
     setNoOfBatches(batchCount);
     recalculateIssueItems(null, ord, bNum, rawMaterials, calcBasis, stdYield, targetOrderYield, {});
   };
@@ -721,6 +836,28 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
     const gY = givenYield !== '' ? parseFloat(givenYield) : parseFloat((stdY * bNum).toFixed(4));
     if (!recipeYield && stdY > 0) setRecipeYield(String(stdY));
     if (givenYield === '' && gY > 0) setGivenYield(String(gY));
+
+    if (newBasis === 'POUCHES') {
+      const recPackSizes = getRecipePackSizes(rec);
+      const defPackSize =
+        pouchPackSize || (recPackSizes.length > 0 ? String(recPackSizes[0]) : '');
+      const nomY = getNominalPouchYield(rec, defPackSize);
+      const tPouches =
+        targetPouches !== '' && !isNaN(parseFloat(targetPouches))
+          ? parseFloat(targetPouches)
+          : Math.round(bNum * nomY);
+      if (defPackSize && !pouchPackSize) setPouchPackSize(defPackSize);
+      if (targetPouches === '' && tPouches > 0) setTargetPouches(String(tPouches));
+      const eqBatches = nomY > 0 ? parseFloat((tPouches / nomY).toFixed(4)) : 0;
+      const eqYield = parseFloat((stdY * eqBatches).toFixed(4));
+      setNoOfBatches(String(eqBatches));
+      setGivenYield(String(eqYield));
+      if (activeRecipe || activeOrder) {
+        recalculateIssueItems(activeRecipe, activeOrder, eqBatches, rawMaterials, 'POUCHES', stdY, eqYield);
+      }
+      return;
+    }
+
     if (activeRecipe || activeOrder) {
       recalculateIssueItems(activeRecipe, activeOrder, bNum, rawMaterials, newBasis, stdY, gY);
     }
@@ -729,7 +866,10 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
   const handleBatchesChange = (newVal) => {
     setNoOfBatches(newVal);
     const bNum = parseFloat(newVal);
+    const rec = activeRecipe || activeOrder?.items?.[0]?.recipe;
     if (!isNaN(bNum) && bNum >= 0 && (activeRecipe || activeOrder)) {
+      const nomY = getNominalPouchYield(rec, pouchPackSize);
+      if (nomY > 0) setTargetPouches(String(Math.round(bNum * nomY)));
       recalculateIssueItems(activeRecipe, activeOrder, bNum, rawMaterials, 'BATCH', recipeYield, givenYield);
     }
   };
@@ -753,6 +893,36 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       const eqBatches = parseFloat((gNum / rNum).toFixed(4));
       setNoOfBatches(String(eqBatches));
       recalculateIssueItems(activeRecipe, activeOrder, eqBatches, rawMaterials, 'YIELD', rNum, gNum);
+    }
+  };
+
+  const handlePouchPackSizeChange = (newPackSize) => {
+    setPouchPackSize(newPackSize);
+    const rec = activeRecipe || activeOrder?.items?.[0]?.recipe;
+    const pNum = parseFloat(targetPouches);
+    const nomY = getNominalPouchYield(rec, newPackSize);
+    if (!isNaN(pNum) && pNum >= 0 && nomY > 0 && (activeRecipe || activeOrder)) {
+      const eqBatches = parseFloat((pNum / nomY).toFixed(4));
+      const stdY = parseFloat(recipeYield) || getRecipeStandardYieldKg(rec);
+      const eqYield = parseFloat((stdY * eqBatches).toFixed(4));
+      setNoOfBatches(String(eqBatches));
+      setGivenYield(String(eqYield));
+      recalculateIssueItems(activeRecipe, activeOrder, eqBatches, rawMaterials, 'POUCHES', stdY, eqYield);
+    }
+  };
+
+  const handleTargetPouchesChange = (newVal) => {
+    setTargetPouches(newVal);
+    const rec = activeRecipe || activeOrder?.items?.[0]?.recipe;
+    const pNum = parseFloat(newVal);
+    const nomY = getNominalPouchYield(rec, pouchPackSize);
+    if (!isNaN(pNum) && pNum >= 0 && nomY > 0 && (activeRecipe || activeOrder)) {
+      const eqBatches = parseFloat((pNum / nomY).toFixed(4));
+      const stdY = parseFloat(recipeYield) || getRecipeStandardYieldKg(rec);
+      const eqYield = parseFloat((stdY * eqBatches).toFixed(4));
+      setNoOfBatches(String(eqBatches));
+      setGivenYield(String(eqYield));
+      recalculateIssueItems(activeRecipe, activeOrder, eqBatches, rawMaterials, 'POUCHES', stdY, eqYield);
     }
   };
 
@@ -801,23 +971,37 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       return;
     }
 
-    const rYNum = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecipe || activeOrder?.items?.[0]?.recipe) || 1;
+    const activeRecObj = activeRecipe || activeOrder?.items?.[0]?.recipe;
+    const rYNum = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecObj) || 1;
     const gYNum = parseFloat(givenYield) || 0;
+    const pNum = parseFloat(targetPouches) || 0;
+    const nomPouchY = getNominalPouchYield(activeRecObj, pouchPackSize);
     const bCount =
       calcBasis === 'YIELD' && rYNum > 0
         ? parseFloat((gYNum / rYNum).toFixed(4))
+        : calcBasis === 'POUCHES' && nomPouchY > 0
+        ? parseFloat((pNum / nomPouchY).toFixed(4))
         : parseFloat((parseFloat(noOfBatches) || 1).toFixed(4));
 
     if (bCount <= 0) {
-      toast.error(calcBasis === 'YIELD' ? 'Given yield must be greater than 0' : 'Number of batches must be greater than 0');
+      toast.error(
+        calcBasis === 'YIELD'
+          ? 'Given yield must be greater than 0'
+          : calcBasis === 'POUCHES'
+          ? 'Target pouches must be greater than 0'
+          : 'Number of batches must be greater than 0'
+      );
       return;
     }
 
     try {
       setIssuing(true);
+      const packSizeSuffix = pouchPackSize ? ` (${formatPackSizeOption(pouchPackSize)})` : '';
       const supervisorLabel =
         calcBasis === 'YIELD'
           ? `By Yield: ${format3Decimals(gYNum)} kg / ${format3Decimals(rYNum)} kg (${bCount}b)`
+          : calcBasis === 'POUCHES'
+          ? `By Pouches: ${pNum}p${packSizeSuffix} (${bCount}b)`
           : `Batch: ${bCount}`;
 
       const payload = {
@@ -837,6 +1021,8 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
         notes:
           calcBasis === 'YIELD'
             ? `[Issued by Yield: ${format3Decimals(gYNum)}kg of ${format3Decimals(rYNum)}kg recipe yield]`
+            : calcBasis === 'POUCHES'
+            ? `[Issued by Pouches: ${pNum} pouches${packSizeSuffix} (${bCount} batch eq.)]`
             : ''
       };
 
@@ -953,9 +1139,14 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
         toast.success(
           calcBasis === 'YIELD'
             ? `Materials successfully issued for ${format3Decimals(gYNum)} kg yield (${bCount} batch eq.)!`
+            : calcBasis === 'POUCHES'
+            ? `Materials successfully issued for ${pNum} pouches (${bCount} batch eq.)!`
             : `Materials successfully issued for ${bCount} batch(es)!`
         );
         setSelectedRecipeId('');
+        setRecipeSearch('');
+        setRecipeDropdownOpen(false);
+        setRecipeSearchDirty(false);
         setSelectedOrderId('');
         setActiveRecipe(null);
         setActiveOrder(null);
@@ -964,6 +1155,8 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
         setNoOfBatches('1');
         setRecipeYield('');
         setGivenYield('');
+        setPouchPackSize('');
+        setTargetPouches('');
         fetchInitialData();
       }
     } catch (err) {
@@ -1002,7 +1195,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       )}
 
       {/* Issue Material Form */}
-      <div className="bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
+      <div className="relative z-30 bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
         <form onSubmit={handleConfirmIssue} className="space-y-6">
           {/* Step 1: Mode Switcher (Left Top: Issue From | Right Top: Issued On) */}
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/10">
@@ -1084,56 +1277,93 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
             </div>
           </div>
 
-          {/* Calculation Basis Toggle: By Batch vs By Yield */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/50 border border-white/10">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-gray-300 uppercase tracking-wider mr-1">
-                Issue Calculation Basis:
-              </span>
-              <button
-                type="button"
-                onClick={() => handleCalcBasisChange('BATCH')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  calcBasis === 'BATCH'
-                    ? 'bg-primary text-black shadow-md shadow-primary/20'
-                    : 'bg-white/5 border border-white/10 text-gray-400 hover:text-white'
-                }`}
-              >
-                By Batch (× No. of Batches)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCalcBasisChange('YIELD')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  calcBasis === 'YIELD'
-                    ? 'bg-emerald-500 text-black shadow-md shadow-emerald-500/20'
-                    : 'bg-white/5 border border-white/10 text-gray-400 hover:text-white'
-                }`}
-              >
-                By Yield (Given Yield ÷ Recipe Yield)
-              </button>
-            </div>
+          {/* Calculation Basis Toggle: By Batch / By Yield / By Pouches */}
+          {(() => {
+            const currentRec = activeRecipe || activeOrder?.items?.[0]?.recipe;
+            const currentNominalPouches = getNominalPouchYield(currentRec, pouchPackSize);
+            const currentPouchBatches =
+              currentNominalPouches > 0 && parseFloat(targetPouches) >= 0
+                ? parseFloat((parseFloat(targetPouches) / currentNominalPouches).toFixed(4))
+                : 0;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/50 border border-white/10">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-gray-300 uppercase tracking-wider mr-1">
+                    Issue Calculation Basis:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCalcBasisChange('BATCH')}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                      calcBasis === 'BATCH'
+                        ? 'bg-primary text-black shadow-md shadow-primary/20'
+                        : 'bg-white/5 border border-white/10 text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    By Batch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCalcBasisChange('YIELD')}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                      calcBasis === 'YIELD'
+                        ? 'bg-emerald-500 text-black shadow-md shadow-emerald-500/20'
+                        : 'bg-white/5 border border-white/10 text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    By Yield
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCalcBasisChange('POUCHES')}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                      calcBasis === 'POUCHES'
+                        ? 'bg-cyan-500 text-black shadow-md shadow-cyan-500/20'
+                        : 'bg-white/5 border border-white/10 text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    By Pouches
+                  </button>
+                </div>
 
-            <div className="text-[11px] font-mono text-gray-400">
-              {calcBasis === 'BATCH' ? (
-                <span>
-                  Formula: <strong className="text-primary">Ingredient A = Qty of A × No. of Batches</strong>
-                </span>
-              ) : (
-                <span>
-                  Formula:{' '}
-                  <strong className="text-emerald-400">
-                    Ingredient A = Qty of A × (Given Yield ÷ Recipe Yield)
-                  </strong>
-                  {parseFloat(recipeYield) > 0 && parseFloat(givenYield) >= 0 && (
-                    <span className="ml-2 text-white">
-                      [Multiplier: {format3Decimals(parseFloat(givenYield) / parseFloat(recipeYield))}x]
+                <div className="text-[11px] font-mono text-gray-400">
+                  {calcBasis === 'BATCH' ? (
+                    <span>
+                      Formula: <strong className="text-primary">Ingredient A = Qty of A × No. of Batches</strong>
+                    </span>
+                  ) : calcBasis === 'YIELD' ? (
+                    <span>
+                      Formula:{' '}
+                      <strong className="text-emerald-400">
+                        Ingredient A = Qty of A × (Given Yield ÷ Recipe Yield)
+                      </strong>
+                      {parseFloat(recipeYield) > 0 && parseFloat(givenYield) >= 0 && (
+                        <span className="ml-2 text-white">
+                          [Multiplier: {format3Decimals(parseFloat(givenYield) / parseFloat(recipeYield))}x]
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span>
+                      Formula:{' '}
+                      <strong className="text-cyan-400">
+                        Batches = Target Pouches ÷ Pouches/Batch
+                      </strong>
+                      {currentRec && currentNominalPouches > 0 && (
+                        <span className="ml-2 text-white">
+                          [1b = {Math.round(currentNominalPouches)}p
+                          {targetPouches !== '' && !isNaN(parseFloat(targetPouches))
+                            ? ` • ${format3Decimals(currentPouchBatches)}b`
+                            : ''}
+                          ]
+                        </span>
+                      )}
                     </span>
                   )}
-                </span>
-              )}
-            </div>
-          </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Step 2: Form Controls */}
           {issueMode === 'RECIPE' ? (
@@ -1152,8 +1382,13 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                   onChange={(e) => {
                     setSelectedBuyer(e.target.value);
                     setSelectedRecipeId('');
+                    setRecipeSearch('');
+                    setRecipeDropdownOpen(false);
+                    setRecipeSearchDirty(false);
                     setActiveRecipe(null);
                     setIssueItems([]);
+                    setPouchPackSize('');
+                    setTargetPouches('');
                   }}
                   className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
                 >
@@ -1166,24 +1401,134 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                 </select>
               </div>
 
-              <div>
+              <div ref={recipeComboboxRef} className="relative">
                 <label className="block text-xs font-medium text-gray-300 mb-1 flex items-center gap-1">
                   <UtensilsCrossed className="w-3 h-3 text-primary" />
                   Select Recipe *
                 </label>
-                <select
-                  required
-                  value={selectedRecipeId}
-                  onChange={(e) => handleRecipeSelect(e.target.value)}
-                  className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                >
-                  <option value="">-- Choose Recipe ({filteredRecipes.length}) --</option>
-                  {filteredRecipes.map((r) => (
-                    <option key={r._id} value={r._id}>
-                      {r.productName} {r.buyerName ? `(${r.buyerName})` : ''} — {getRecipeStandardYieldKg(r)} kg Yield
-                    </option>
-                  ))}
-                </select>
+                <div className="relative flex items-center">
+                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 pointer-events-none" />
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    placeholder={`Search recipe (${filteredRecipes.length})...`}
+                    value={recipeSearch}
+                    onFocus={() => {
+                      setRecipeDropdownOpen(true);
+                      setRecipeSearchDirty(false);
+                      setRecipeHighlightIdx(0);
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRecipeSearch(val);
+                      setRecipeSearchDirty(true);
+                      setRecipeDropdownOpen(true);
+                      setRecipeHighlightIdx(0);
+                      if (!val.trim()) {
+                        handleRecipeSelect('');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setRecipeDropdownOpen(true);
+                        setRecipeHighlightIdx((prev) =>
+                          suggestedRecipes.length > 0 ? (prev + 1) % suggestedRecipes.length : 0
+                        );
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setRecipeDropdownOpen(true);
+                        setRecipeHighlightIdx((prev) =>
+                          suggestedRecipes.length > 0
+                            ? (prev - 1 + suggestedRecipes.length) % suggestedRecipes.length
+                            : 0
+                        );
+                      } else if (e.key === 'Enter') {
+                        if (recipeDropdownOpen && suggestedRecipes.length > 0) {
+                          e.preventDefault();
+                          const pick = suggestedRecipes[recipeHighlightIdx] || suggestedRecipes[0];
+                          if (pick) handleRecipeSelect(pick._id);
+                        }
+                      } else if (e.key === 'Escape') {
+                        setRecipeDropdownOpen(false);
+                        setRecipeSearchDirty(false);
+                      }
+                    }}
+                    className="w-full h-[38px] bg-black border border-white/10 rounded-xl pl-8 pr-14 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-primary"
+                  />
+                  <div className="absolute right-2 flex items-center gap-0.5">
+                    {(recipeSearch || selectedRecipeId) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleRecipeSelect('');
+                          setRecipeDropdownOpen(true);
+                        }}
+                        className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                        title="Clear recipe"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecipeSearchDirty(false);
+                        setRecipeDropdownOpen((prev) => !prev);
+                      }}
+                      className="p-1 rounded-md text-zinc-400 hover:text-white transition-colors"
+                      title="Show recipes"
+                    >
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${recipeDropdownOpen ? 'rotate-180 text-primary' : ''}`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {recipeDropdownOpen && (
+                  <div className="absolute left-0 right-0 mt-1.5 max-h-64 overflow-y-auto z-50 bg-[#121216] border border-white/15 rounded-xl shadow-2xl divide-y divide-white/5">
+                    {suggestedRecipes.length === 0 ? (
+                      <div className="px-3.5 py-3 text-xs text-zinc-500 text-center">
+                        No recipes matching &ldquo;{recipeSearch}&rdquo;
+                      </div>
+                    ) : (
+                      suggestedRecipes.map((r, idx) => {
+                        const isSelected = String(r._id) === String(selectedRecipeId);
+                        const isHighlighted = idx === recipeHighlightIdx;
+                        const stdYield = getRecipeStandardYieldKg(r);
+                        return (
+                          <button
+                            key={r._id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleRecipeSelect(r._id);
+                            }}
+                            onMouseEnter={() => setRecipeHighlightIdx(idx)}
+                            className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                              isSelected
+                                ? 'bg-primary/20 text-primary'
+                                : isHighlighted
+                                ? 'bg-white/10 text-white'
+                                : 'text-zinc-200 hover:bg-white/5'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold truncate">{r.productName}</div>
+                              {r.buyerName && (
+                                <div className="text-[10px] text-zinc-400 truncate">{r.buyerName}</div>
+                              )}
+                            </div>
+                            <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+                              {stdYield} kg
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </div>
 
               {calcBasis === 'BATCH' ? (
@@ -1199,10 +1544,10 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                     placeholder="e.g. 1, 0.5, 1.25, 2.5"
                     value={noOfBatches}
                     onChange={(e) => handleBatchesChange(e.target.value)}
-                    className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white font-mono font-bold focus:outline-none focus:border-primary"
+                    className="w-full h-[38px] bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white font-mono font-bold focus:outline-none focus:border-primary"
                   />
                 </div>
-              ) : (
+              ) : calcBasis === 'YIELD' ? (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-xs font-medium text-gray-400 mb-1">
@@ -1216,7 +1561,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                       placeholder="Recipe Yield"
                       value={recipeYield}
                       onChange={(e) => handleRecipeYieldChange(e.target.value)}
-                      className="w-full bg-black border border-white/15 rounded-xl px-3 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-emerald-500"
+                      className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
@@ -1231,11 +1576,71 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                       placeholder="Target Yield"
                       value={givenYield}
                       onChange={(e) => handleGivenYieldChange(e.target.value)}
-                      className="w-full bg-black border border-emerald-500/50 rounded-xl px-3 py-2 text-sm text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-400"
+                      className="w-full h-[38px] bg-black border border-emerald-500/50 rounded-xl px-3 py-2 text-sm text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-400"
                     />
                   </div>
                 </div>
-              )}
+              ) : (() => {
+                const recPackSizes = getRecipePackSizes(activeRecipe);
+                const hasMultipleSizes = recPackSizes.length > 1;
+                const singleSize = recPackSizes.length === 1 ? recPackSizes[0] : null;
+                return hasMultipleSizes ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-400 mb-1">
+                        Pack Size
+                      </label>
+                      <select
+                        value={pouchPackSize || String(recPackSizes[0])}
+                        onChange={(e) => handlePouchPackSizeChange(e.target.value)}
+                        className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-2.5 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-cyan-500"
+                      >
+                        {recPackSizes.map((ps, psIdx) => (
+                          <option key={psIdx} value={ps}>
+                            {formatPackSizeOption(ps)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-cyan-400 mb-1">
+                        Target Pouches *
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        required
+                        placeholder="e.g. 600"
+                        value={targetPouches}
+                        onChange={(e) => handleTargetPouchesChange(e.target.value)}
+                        className="w-full h-[38px] bg-black border border-cyan-500/50 rounded-xl px-3 py-2 text-sm text-cyan-300 font-mono font-bold focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium text-cyan-400 mb-1 flex items-center justify-between gap-2">
+                      <span>Target Pouches *</span>
+                      {singleSize && (
+                        <span className="font-mono text-[11px] text-zinc-400">
+                          {formatPackSizeOption(singleSize)}
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      required
+                      placeholder="e.g. 600"
+                      value={targetPouches}
+                      onChange={(e) => handleTargetPouchesChange(e.target.value)}
+                      className="w-full h-[38px] bg-black border border-cyan-500/50 rounded-xl px-3.5 py-2 text-sm text-cyan-300 font-mono font-bold focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                );
+              })()}
 
               {slipControls}
             </div>
@@ -1278,10 +1683,10 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                     placeholder="e.g. 1, 0.5, 1.5, 2.5"
                     value={noOfBatches}
                     onChange={(e) => handleBatchesChange(e.target.value)}
-                    className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white font-mono font-bold focus:outline-none focus:border-primary"
+                    className="w-full h-[38px] bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white font-mono font-bold focus:outline-none focus:border-primary"
                   />
                 </div>
-              ) : (
+              ) : calcBasis === 'YIELD' ? (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-xs font-medium text-gray-400 mb-1">
@@ -1295,7 +1700,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                       placeholder="Recipe Yield"
                       value={recipeYield}
                       onChange={(e) => handleRecipeYieldChange(e.target.value)}
-                      className="w-full bg-black border border-white/15 rounded-xl px-3 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-emerald-500"
+                      className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
@@ -1310,11 +1715,77 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                       placeholder="Target Yield"
                       value={givenYield}
                       onChange={(e) => handleGivenYieldChange(e.target.value)}
-                      className="w-full bg-black border border-emerald-500/50 rounded-xl px-3 py-2 text-sm text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-400"
+                      className="w-full h-[38px] bg-black border border-emerald-500/50 rounded-xl px-3 py-2 text-sm text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-400"
                     />
                   </div>
                 </div>
-              )}
+              ) : (() => {
+                const ordRec = activeOrder?.items?.[0]?.recipe;
+                const recPackSizes = getRecipePackSizes(ordRec);
+                const hasMultipleSizes = recPackSizes.length > 1;
+                const singleSize =
+                  recPackSizes.length === 1
+                    ? recPackSizes[0]
+                    : pouchPackSize
+                    ? Number(pouchPackSize)
+                    : null;
+                return hasMultipleSizes ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-400 mb-1">
+                        Pack Size
+                      </label>
+                      <select
+                        value={pouchPackSize || String(recPackSizes[0])}
+                        onChange={(e) => handlePouchPackSizeChange(e.target.value)}
+                        className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-2.5 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-cyan-500"
+                      >
+                        {recPackSizes.map((ps, psIdx) => (
+                          <option key={psIdx} value={ps}>
+                            {formatPackSizeOption(ps)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-cyan-400 mb-1">
+                        Target Pouches *
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        required
+                        placeholder="e.g. 600"
+                        value={targetPouches}
+                        onChange={(e) => handleTargetPouchesChange(e.target.value)}
+                        className="w-full h-[38px] bg-black border border-cyan-500/50 rounded-xl px-3 py-2 text-sm text-cyan-300 font-mono font-bold focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium text-cyan-400 mb-1 flex items-center justify-between gap-2">
+                      <span>Target Pouches *</span>
+                      {singleSize && (
+                        <span className="font-mono text-[11px] text-zinc-400">
+                          {formatPackSizeOption(singleSize)}
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      required
+                      placeholder="e.g. 600"
+                      value={targetPouches}
+                      onChange={(e) => handleTargetPouchesChange(e.target.value)}
+                      className="w-full h-[38px] bg-black border border-cyan-500/50 rounded-xl px-3.5 py-2 text-sm text-cyan-300 font-mono font-bold focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                );
+              })()}
 
               {slipControls}
             </div>
@@ -1561,7 +2032,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       </div>
 
       {/* Previous Issues Audit Trail */}
-      <div>
+      <div className="relative z-10">
         <h2 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
           <History className="w-5 h-5 text-primary" />
           Kitchen Store Material Issue History

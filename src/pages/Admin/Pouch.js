@@ -1,4 +1,4 @@
-import React, {useState, useEffect} from 'react'
+import React, {useState, useEffect, useCallback} from 'react'
 import Loader from '../../components/Loader';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { useSelector } from 'react-redux';
@@ -92,14 +92,14 @@ const months = [{month:"January"},
   const {userinfo} = useSelector(state => state.auth);
   const activeYear = useSelector(state => state.data?.year) || 2026;
 
-  async function getProducts(){
+  const getProducts = useCallback(async (yearOverride = activeYear) => {
     try {
-      const res = await apiConnector(`${PRODUCT_URL}/products`,"GET");
+      const res = await apiConnector(`${PRODUCT_URL}/products?withPouchLedger=true&year=${yearOverride}`,"GET");
       setproducts(res.data.data);
     } catch (error) {
       console.log(error);
     }
-  }
+  }, [activeYear]);
 
   function openModal(mode, element) {
     setModalMode(mode);
@@ -128,12 +128,12 @@ const months = [{month:"January"},
       await apiConnector(
         `${PRODUCT_URL}/updatePouch/${id}`,
         "PUT",
-        { ...info, mode: modalMode },
+        { ...info, mode: modalMode, year: activeYear },
         { Authorization: `Bearer ${userinfo.token}` }
       );
       setModalMode(null);
       toast(modalMode === "add" ? "Pouches added" : "Pouches (IN) updated");
-      await getProducts();
+      await getProducts(activeYear);
     } catch (error) {
       toast(error.response?.data?.message || "Request failed")
     }
@@ -178,10 +178,10 @@ const months = [{month:"January"},
     }
 
       getData();
-      getProducts();
+      getProducts(activeYear);
       getCategories();
 
-    }, [info.buyer,month,userinfo.token,activeYear]);
+    }, [info.buyer,month,userinfo.token,activeYear,getProducts]);
 
   const inputHandler = async(e) =>{
       setInfo((prevData) => ({
@@ -190,8 +190,13 @@ const months = [{month:"January"},
       }));
     }
 
-  const getPrevBalance = (element) =>
-    month <= 1 ? 0 : (Number(element.pouches?.[month - 2]?.remain) || 0);
+  const getPrevBalance = (element) => {
+    const mEntry = element.pouches?.[month - 1];
+    if (mEntry && mEntry.prevBalance !== undefined && mEntry.prevBalance !== null) {
+      return Number(mEntry.prevBalance) || 0;
+    }
+    return month <= 1 ? 0 : (Number(element.pouches?.[month - 2]?.remain) || 0);
+  };
 
   const getStockIn = (element) =>
     Number(element.pouches?.[month - 1]?.stock) || 0;
@@ -311,7 +316,7 @@ const months = [{month:"January"},
     const undatedStock = Math.max(0, getStockIn(element) - datedStock);
 
     if (Object.keys(byDate).length === 0 && (getStockIn(element) > 0 || getPrevBalance(element) > 0)) {
-      const year = new Date().getFullYear();
+      const year = activeYear || new Date().getFullYear();
       const monthStr = String(month).padStart(2, "0");
       ensure(`${year}-${monthStr}-01`);
     }

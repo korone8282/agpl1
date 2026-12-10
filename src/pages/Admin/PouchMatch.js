@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { apiConnector } from '../../redux/Utils/apiConnector';
@@ -37,7 +37,84 @@ const PouchMatch = () => {
   const [hasSearched, setHasSearched] = useState(false);
   const [expandedKey, setExpandedKey] = useState(null);
   const [sortDesc, setSortDesc] = useState(false);
+  const [allSuggestions, setAllSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(-1);
   const inputRef = useRef(null);
+  const searchBoxRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    const fetchSuggestions = async () => {
+      try {
+        const res = await apiConnector(
+          `${DATA_URL}/pouch-match/suggestions`,
+          'GET',
+          null,
+          { Authorization: `Bearer ${userinfo?.token}` }
+        );
+        if (active && res?.data?.success && Array.isArray(res.data.data)) {
+          setAllSuggestions(res.data.data);
+        }
+      } catch (err) {
+        console.error('Failed to load batch suggestions:', err);
+      }
+    };
+    fetchSuggestions();
+    return () => {
+      active = false;
+    };
+  }, [userinfo?.token]);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target)) {
+        setShowSuggestions(false);
+        setHighlightIdx(-1);
+      }
+    };
+    if (showSuggestions) {
+      document.addEventListener('mousedown', handleOutside);
+      document.addEventListener('touchstart', handleOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [showSuggestions]);
+
+  const filteredSuggestions = useMemo(() => {
+    const addedSet = new Set(batchCodes.map((c) => c.toLowerCase()));
+    const q = inputValue.trim().toLowerCase();
+
+    const available = allSuggestions.filter(
+      (s) => s.batchCode && !addedSet.has(s.batchCode.toLowerCase())
+    );
+
+    if (!q) {
+      return available.slice(0, 25);
+    }
+
+    const startsWith = [];
+    const batchIncludes = [];
+    const metaIncludes = [];
+
+    for (const s of available) {
+      const codeLow = s.batchCode.toLowerCase();
+      const prodLow = (s.productName || '').toLowerCase();
+      const buyerLow = (s.buyerName || '').toLowerCase();
+
+      if (codeLow.startsWith(q)) {
+        startsWith.push(s);
+      } else if (codeLow.includes(q)) {
+        batchIncludes.push(s);
+      } else if (prodLow.includes(q) || buyerLow.includes(q)) {
+        metaIncludes.push(s);
+      }
+    }
+
+    return [...startsWith, ...batchIncludes, ...metaIncludes].slice(0, 25);
+  }, [allSuggestions, batchCodes, inputValue]);
 
   const parseTokens = (text) =>
     String(text || '')
@@ -97,16 +174,57 @@ const PouchMatch = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batchCodes]);
 
+  const handlePickSuggestion = (code) => {
+    if (!code) return;
+    setBatchCodes((prev) => mergeUniqueCodes(prev, [code]));
+    setInputValue('');
+    setHighlightIdx(-1);
+    inputRef.current?.focus();
+  };
+
   const handleAddInputTokens = () => {
     const tokens = parseTokens(inputValue);
     if (tokens.length === 0) return;
     setBatchCodes((prev) => mergeUniqueCodes(prev, tokens));
     setInputValue('');
+    setHighlightIdx(-1);
     inputRef.current?.focus();
   };
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' || e.key === ',') {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setShowSuggestions(true);
+      if (filteredSuggestions.length > 0) {
+        setHighlightIdx((prev) => (prev + 1) % filteredSuggestions.length);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setShowSuggestions(true);
+      if (filteredSuggestions.length > 0) {
+        setHighlightIdx((prev) =>
+          prev <= 0 ? filteredSuggestions.length - 1 : prev - 1
+        );
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      setShowSuggestions(false);
+      setHighlightIdx(-1);
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (showSuggestions && highlightIdx >= 0 && filteredSuggestions[highlightIdx]) {
+        handlePickSuggestion(filteredSuggestions[highlightIdx].batchCode);
+      } else {
+        handleAddInputTokens();
+      }
+      return;
+    }
+    if (e.key === ',') {
       e.preventDefault();
       handleAddInputTokens();
     } else if (e.key === 'Backspace' && !inputValue && batchCodes.length > 0) {
@@ -197,7 +315,7 @@ const PouchMatch = () => {
           </div>
 
           {/* Multi-Batch Search Bar */}
-          <div className="rounded-2xl border border-white/10 bg-[#0d0d0d]/90 p-4 sm:p-5 space-y-3 shadow-xl backdrop-blur-xl">
+          <div className="relative z-30 rounded-2xl border border-white/10 bg-[#0d0d0d]/90 p-4 sm:p-5 space-y-3 shadow-xl backdrop-blur-xl">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <label className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
                 <Search className="w-3.5 h-3.5 text-primary" />
@@ -214,45 +332,108 @@ const PouchMatch = () => {
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5">
-              {/* Tag / Chip Input Box */}
-              <div
-                onClick={() => inputRef.current?.focus()}
-                className="flex-1 min-h-[46px] px-3 py-2 rounded-xl bg-black border border-white/15 focus-within:border-primary flex flex-wrap items-center gap-2 cursor-text transition-colors"
-              >
-                {batchCodes.map((code) => (
-                  <span
-                    key={code}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary/15 border border-primary/40 text-primary text-xs font-mono font-semibold"
-                  >
-                    <span>{code}</span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRemoveCode(code);
-                      }}
-                      className="text-primary/80 hover:text-white transition-colors"
-                      title={`Remove ${code}`}
+              {/* Tag / Chip Input Box + Live Batch Suggestions */}
+              <div ref={searchBoxRef} className="relative flex-1">
+                <div
+                  onClick={() => {
+                    inputRef.current?.focus();
+                    setShowSuggestions(true);
+                  }}
+                  className="w-full min-h-[46px] px-3 py-2 rounded-xl bg-black border border-white/15 focus-within:border-primary flex flex-wrap items-center gap-2 cursor-text transition-colors"
+                >
+                  {batchCodes.map((code) => (
+                    <span
+                      key={code}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary/15 border border-primary/40 text-primary text-xs font-mono font-semibold"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </span>
-                ))}
+                      <span>{code}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveCode(code);
+                        }}
+                        className="text-primary/80 hover:text-white transition-colors"
+                        title={`Remove ${code}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
 
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={inputValue}
-                  onChange={(e) => setInputValue(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  onPaste={handlePaste}
-                  placeholder={
-                    batchCodes.length === 0
-                      ? 'Type or paste batch codes (e.g. B101, B102, B103)...'
-                      : 'Add another batch code...'
-                  }
-                  className="flex-1 min-w-[180px] bg-transparent text-white text-xs sm:text-sm font-mono placeholder-zinc-600 focus:outline-none py-0.5"
-                />
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    autoComplete="off"
+                    value={inputValue}
+                    onFocus={() => setShowSuggestions(true)}
+                    onChange={(e) => {
+                      setInputValue(e.target.value);
+                      setShowSuggestions(true);
+                      setHighlightIdx(-1);
+                    }}
+                    onKeyDown={handleKeyDown}
+                    onPaste={handlePaste}
+                    placeholder={
+                      batchCodes.length === 0
+                        ? 'Type or paste batch codes (e.g. AG26L01, B101)...'
+                        : 'Add another batch code...'
+                    }
+                    className="flex-1 min-w-[180px] bg-transparent text-white text-xs sm:text-sm font-mono placeholder-zinc-600 focus:outline-none py-0.5"
+                  />
+                </div>
+
+                {showSuggestions && filteredSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 mt-1.5 max-h-64 overflow-y-auto z-50 bg-[#121216] border border-white/15 rounded-xl shadow-2xl divide-y divide-white/5">
+                    {filteredSuggestions.map((s, idx) => {
+                      const isHighlighted = idx === highlightIdx;
+                      return (
+                        <button
+                          key={s.batchCode}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handlePickSuggestion(s.batchCode);
+                          }}
+                          onMouseEnter={() => setHighlightIdx(idx)}
+                          className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                            isHighlighted ? 'bg-primary/15 text-white' : 'hover:bg-white/5 text-zinc-200'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-primary">
+                                {s.batchCode}
+                              </span>
+                              {s.latestDate && (
+                                <span className="text-[10px] font-mono text-zinc-500">
+                                  {formatDateDMY(s.latestDate)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                              {s.productName || '—'}
+                              {s.buyerName ? ` • ${s.buyerName}` : ''}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                            {s.hasFilling && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                                F: {s.pouchFilled.toLocaleString()}
+                              </span>
+                            )}
+                            {s.hasDispatch && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                                P: {s.pouchPacked.toLocaleString()}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Action Buttons */}

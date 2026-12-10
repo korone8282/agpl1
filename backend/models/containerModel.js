@@ -28,6 +28,15 @@ const containerSchema = new mongoose.Schema({
             type: Number,
         },
     }],
+    status: {
+        type: String,
+        enum: ['Active', 'Dispatched'],
+        default: 'Active',
+    },
+    dispatchedAt: {
+        type: Date,
+        default: null,
+    },
     createdAt: {
         type: Date,
         default: Date.now,

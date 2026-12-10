@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import Loader from '../../components/Loader';
 import { toast } from 'react-toastify';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
-import { Box, Trash2, ArrowLeft, Layers } from "lucide-react";
+import { Box, Trash2, ArrowLeft, Layers, Truck, Calendar, X } from "lucide-react";
 import PageTransition from '../PageTransition';
 
 const Container = () => {
@@ -24,6 +24,9 @@ const Container = () => {
   const [error, setError] = useState(0);
   const [arr, setArr] = useState([]);
   const [array, setArray] = useState([]);
+  const [showDispatchModal, setShowDispatchModal] = useState(false);
+  const [dispatchDate, setDispatchDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [dispatching, setDispatching] = useState(false);
 
   useEffect(() => {
     async function getData() {
@@ -61,6 +64,26 @@ const Container = () => {
     getInfo();
     getData();
   }, [userinfo.token, exportId, info]);
+
+  async function handleContainerDispatched() {
+    try {
+      setDispatching(true);
+      await apiConnector(
+        `${EXPORT_URL}/dispatch/${exportId}`,
+        "PUT",
+        { dispatchDate },
+        { Authorization: `Bearer ${userinfo.token}` }
+      );
+      toast.success(`Container "${arr?.name || ''}" marked as dispatched`);
+      setShowDispatchModal(false);
+      navigate("/admin/Container-List");
+    } catch (e) {
+      console.log(e);
+      toast.error(e?.response?.data?.message || "Failed to dispatch container");
+    } finally {
+      setDispatching(false);
+    }
+  }
 
   async function deleteExport() {
     try {
@@ -119,7 +142,21 @@ const Container = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {arr?.status !== 'Dispatched' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDispatchDate(new Date().toISOString().split('T')[0]);
+                    setShowDispatchModal(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-semibold cursor-pointer transition-colors flex items-center gap-2"
+                >
+                  <Truck className="w-4 h-4" />
+                  Container Dispatched
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={deleteExport}
@@ -322,6 +359,77 @@ const Container = () => {
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Container Dispatched Confirmation Modal with Date Picker */}
+          {showDispatchModal && (
+            <div
+              className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+              onClick={() => !dispatching && setShowDispatchModal(false)}
+            >
+              <div
+                className="bg-[#0e0e11] border border-white/15 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-5"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between border-b border-white/10 pb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Truck className="w-5 h-5 text-emerald-400" />
+                      <h3 className="text-base font-bold text-white">Confirm Container Dispatched</h3>
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1 font-mono">
+                      {arr?.name} • {arr?.type || 'Export'} ({arr?.list?.length || 0} SKUs)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={dispatching}
+                    onClick={() => setShowDispatchModal(false)}
+                    className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                      Dispatch Date
+                    </label>
+                    <input
+                      type="date"
+                      value={dispatchDate}
+                      onChange={(e) => setDispatchDate(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black border border-white/15 text-white text-sm font-mono focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    This will remove <strong className="text-white">{arr?.name}</strong> from active containers, log it in Dispatched History, and count packed pouches for all batches under this container as dispatched in <strong className="text-primary">FG Stock</strong>.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    disabled={dispatching}
+                    onClick={() => setShowDispatchModal(false)}
+                    className="px-4 py-2 rounded-xl border border-white/10 text-zinc-300 hover:text-white hover:bg-white/5 text-xs font-semibold transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dispatching || !dispatchDate}
+                    onClick={handleContainerDispatched}
+                    className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold shadow-lg shadow-emerald-500/20 transition-all disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    {dispatching ? 'Dispatching...' : 'Confirm Dispatched'}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>

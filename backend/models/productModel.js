@@ -1,5 +1,33 @@
 const mongoose = require('mongoose');
 
+const pouchMonthSchema = new mongoose.Schema({
+    month: {
+        type: String,
+        required: true
+    },
+    stock: {
+        type: Number,
+        default: 0,
+    },
+    prevBalance: {
+        type: Number,
+        default: 0,
+    },
+    remain: {
+        type: Number,
+        default: 0,
+    },
+    entries: [{
+        date: {
+            type: String,
+        },
+        quantity: {
+            type: Number,
+            default: 0,
+        },
+    }],
+}, { _id: false });
+
 const productSchema = new mongoose.Schema({
     buyer:{
         type: String,
@@ -22,29 +50,12 @@ const productSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
-    pouches:[{
-        month:{
-            type: String,
-            required : true
-        },
-        stock:{
-            type: Number,
-            default: 0,
-        },
-        remain:{
-            type: Number,
-            default: 0,
-        },
-        entries:[{
-            date:{
-                type: String,
-            },
-            quantity:{
-                type: Number,
-                default: 0,
-            },
-        }],
-    }],
+    pouches:[pouchMonthSchema],
+    yearlyPouches: {
+        type: Map,
+        of: [pouchMonthSchema],
+        default: {}
+    },
     dispatched:[{
         month:{
             type: String,

@@ -109,27 +109,77 @@ exports.readExport = async(req,res) => {
 
 exports.readAll = async(req,res) => {
     try {
+        const existData = await Container.find({ status: { $ne: 'Dispatched' } });
 
-        const existData = await Container.find({});
-
-             if(!existData.length){
-               return res.status(404).json({
-              message:"Data doesn't exists",
-                    })
-                    }
-                                
-                res.status(200).json({
-                    success:true,
-                    data:existData,
-                })
-                
-        } catch (error) {
-            console.log(error);
-            res.status(400).json({
-             message:error
+        res.status(200).json({
+            success:true,
+            data:existData,
         })
-                }
-         }
+                
+    } catch (error) {
+        console.log(error);
+        res.status(400).json({
+            message:error
+        })
+    }
+}
+
+exports.dispatchContainer = async (req, res) => {
+    try {
+        const { exportId } = req.params;
+        const { dispatchDate } = req.body || {};
+
+        let parsedDate = new Date();
+        if (dispatchDate && /^\d{4}-\d{2}-\d{2}$/.test(String(dispatchDate).trim())) {
+            const [y, m, d] = String(dispatchDate).trim().split('-').map(Number);
+            parsedDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0, 0));
+        } else if (dispatchDate) {
+            const dt = new Date(dispatchDate);
+            if (!isNaN(dt.getTime())) parsedDate = dt;
+        }
+
+        const updated = await Container.findByIdAndUpdate(
+            exportId,
+            { status: 'Dispatched', dispatchedAt: parsedDate },
+            { new: true }
+        );
+
+        if (!updated) {
+            return res.status(404).json({ success: false, message: 'Container not found' });
+        }
+
+        res.status(200).json({
+            success: true,
+            data: updated,
+            message: `Container "${updated.name}" marked as dispatched`
+        });
+    } catch (error) {
+        console.log(error);
+        res.status(400).json({
+            success: false,
+            message: error?.message || error
+        });
+    }
+};
+
+exports.getDispatchedHistory = async (req, res) => {
+    try {
+        const dispatched = await Container.find({ status: 'Dispatched' })
+            .sort({ dispatchedAt: -1, createdAt: -1 })
+            .lean();
+
+        res.status(200).json({
+            success: true,
+            data: dispatched
+        });
+    } catch (error) {
+        console.log(error);
+        res.status(400).json({
+            success: false,
+            message: error?.message || error
+        });
+    }
+};
 
 
 exports.deleteExport = async(req,res) => {

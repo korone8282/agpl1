@@ -12,10 +12,14 @@ const { createData,
         readLeft,
         getAppYear,
         updateAppYear,
-        getPouchMatch } = require('../controllers/dailyData');
+        getPouchMatch,
+        getPouchMatchBatchSuggestions,
+        getFGStock } = require('../controllers/dailyData');
 
 router.get("/app-year", getAppYear);
 router.put("/app-year", authorization, authAdmin, updateAppYear);
+router.get("/fg-stock", getFGStock);
+router.get("/pouch-match/suggestions", getPouchMatchBatchSuggestions);
 router.post("/pouch-match", getPouchMatch);
 router.post("/:string/:dayTime",createData);
 router.get("/List/:month",readMonthlyData); 

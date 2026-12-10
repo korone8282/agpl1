@@ -1,6 +1,8 @@
 require("dotenv").config();
 const Data = require('../models/dataModel');
+const Container = require('../models/containerModel');
 const { getActiveYear, setActiveYear, getDaysInMonth } = require('../utils/appYear');
+const { syncAllProductsPouchLedger } = require('./product');
 
 // Helper: parse any date string ("YYYY-MM-DD", "DD-MM-YYYY", day number, or Date) into Noon UTC (12:00:00.000Z)
 // so it never shifts to the previous or next day across UTC / IST / US timezones.
@@ -456,6 +458,11 @@ exports.updateAppYear = async (req, res) => {
             });
         }
         const updatedYear = await setActiveYear(year);
+        try {
+            await syncAllProductsPouchLedger(updatedYear);
+        } catch (syncErr) {
+            console.error('syncAllProductsPouchLedger on year switch error:', syncErr);
+        }
         res.status(200).json({
             success: true,
             year: updatedYear,
@@ -661,6 +668,241 @@ exports.getPouchMatch = async (req, res) => {
         res.status(500).json({
             success: false,
             message: error.message || 'Failed to compute pouch match'
+        });
+    }
+};
+
+exports.getPouchMatchBatchSuggestions = async (req, res) => {
+    try {
+        const docs = await Data.aggregate([
+            { $match: { sectionMain: { $in: ['Filling', 'Dispatch'] } } },
+            { $unwind: '$dataList' },
+            { $match: { 'dataList.batch': { $exists: true, $type: 'string', $ne: '' } } },
+            {
+                $project: {
+                    createdAt: 1,
+                    sectionMain: 1,
+                    batchTrimmed: { $trim: { input: '$dataList.batch' } },
+                    buyerName: { $ifNull: ['$dataList.buyerName', ''] },
+                    productName: { $ifNull: ['$dataList.productName', ''] },
+                    pouchQuantity: { $ifNull: ['$dataList.pouchQuantity', 0] },
+                    pouchPacked: { $ifNull: ['$dataList.pouchPacked', 0] }
+                }
+            },
+            { $match: { batchTrimmed: { $ne: '' } } },
+            { $sort: { createdAt: -1 } },
+            {
+                $group: {
+                    _id: { $toLower: '$batchTrimmed' },
+                    batchCode: { $first: '$batchTrimmed' },
+                    buyerName: { $first: '$buyerName' },
+                    productName: { $first: '$productName' },
+                    latestDate: { $max: '$createdAt' },
+                    sections: { $addToSet: '$sectionMain' },
+                    pouchFilled: {
+                        $sum: { $cond: [{ $eq: ['$sectionMain', 'Filling'] }, '$pouchQuantity', 0] }
+                    },
+                    pouchPacked: {
+                        $sum: { $cond: [{ $eq: ['$sectionMain', 'Dispatch'] }, '$pouchPacked', 0] }
+                    }
+                }
+            },
+            { $sort: { latestDate: -1 } },
+            { $limit: 1000 }
+        ]);
+
+        const suggestions = docs.map((d) => ({
+            batchCode: d.batchCode,
+            buyerName: String(d.buyerName || '').trim(),
+            productName: String(d.productName || '').trim(),
+            latestDate: d.latestDate ? new Date(d.latestDate).toISOString().slice(0, 10) : '',
+            hasFilling: Array.isArray(d.sections) && d.sections.includes('Filling'),
+            hasDispatch: Array.isArray(d.sections) && d.sections.includes('Dispatch'),
+            pouchFilled: Number(d.pouchFilled) || 0,
+            pouchPacked: Number(d.pouchPacked) || 0
+        }));
+
+        res.status(200).json({
+            success: true,
+            data: suggestions
+        });
+    } catch (error) {
+        console.error('getPouchMatchBatchSuggestions error:', error);
+        res.status(500).json({
+            success: false,
+            message: error.message || 'Failed to fetch batch suggestions'
+        });
+    }
+};
+
+exports.getFGStock = async (req, res) => {
+    try {
+        const [dispatchedContainers, docs] = await Promise.all([
+            Container.find({ status: 'Dispatched' })
+                .select('name type dispatchedAt')
+                .lean(),
+            Data.find({ sectionMain: { $in: ['Filling', 'Dispatch'] } })
+                .select(
+                    'sectionMain createdAt dayTime dataList.batch dataList.buyerName dataList.productName dataList.container dataList.pouchQuantity dataList.pouchPacked dataList.leaked dataList.foreignMatter'
+                )
+                .sort({ createdAt: 1 })
+                .lean()
+        ]);
+
+        const normSpace = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+        const dispatchedContainerMap = new Map();
+        dispatchedContainers.forEach((c) => {
+            const k = normSpace(c.name);
+            if (k) {
+                dispatchedContainerMap.set(k, {
+                    name: c.name,
+                    type: c.type || 'Export',
+                    dispatchedAt: c.dispatchedAt ? new Date(c.dispatchedAt).toISOString().slice(0, 10) : ''
+                });
+            }
+        });
+
+        if (dispatchedContainerMap.size === 0) {
+            return res.status(200).json({
+                success: true,
+                data: []
+            });
+        }
+
+        const groupMap = new Map();
+
+        for (const doc of docs) {
+            const section = doc.sectionMain;
+            const dateKey = doc.createdAt ? new Date(doc.createdAt).toISOString().slice(0, 10) : '';
+
+            for (const item of (doc.dataList || [])) {
+                const rawBatch = String(item.batch || '').trim();
+                if (!rawBatch) continue;
+
+                const buyerName = String(item.buyerName || '').trim();
+                const productName = String(item.productName || '').trim();
+                const containerName = String(item.container || '').trim();
+                const groupKey = `${normSpace(rawBatch)}|||${normSpace(buyerName)}|||${normSpace(productName)}`;
+
+                if (!groupMap.has(groupKey)) {
+                    groupMap.set(groupKey, {
+                        key: groupKey,
+                        buyerName,
+                        productName,
+                        batch: rawBatch,
+                        pouchFilled: 0,
+                        pouchPacked: 0,
+                        pouchLeaked: 0,
+                        xRay: 0,
+                        containers: new Set(),
+                        dispatchItems: [],
+                        dates: new Set(),
+                        firstDate: dateKey,
+                        latestDate: dateKey
+                    });
+                }
+
+                const grp = groupMap.get(groupKey);
+                if (containerName) grp.containers.add(containerName);
+                if (dateKey) {
+                    grp.dates.add(dateKey);
+                    if (!grp.firstDate || dateKey < grp.firstDate) grp.firstDate = dateKey;
+                    if (!grp.latestDate || dateKey > grp.latestDate) grp.latestDate = dateKey;
+                }
+
+                if (section === 'Filling') {
+                    grp.pouchFilled += Number(item.pouchQuantity) || 0;
+                } else if (section === 'Dispatch') {
+                    const packedVal = Number(item.pouchPacked) || 0;
+                    grp.pouchPacked += packedVal;
+                    grp.pouchLeaked += Number(item.leaked) || 0;
+                    grp.xRay += Number(item.foreignMatter) || 0;
+                    grp.dispatchItems.push({
+                        container: containerName,
+                        pouchPacked: packedVal
+                    });
+                }
+            }
+        }
+
+        const rows = [];
+        for (const grp of groupMap.values()) {
+            const matchedDispatchedContainers = new Set();
+            let pouchDispatched = 0;
+
+            const groupContainerList = Array.from(grp.containers);
+            groupContainerList.forEach((c) => {
+                const cKey = normSpace(c);
+                if (dispatchedContainerMap.has(cKey)) {
+                    matchedDispatchedContainers.add(dispatchedContainerMap.get(cKey).name);
+                }
+            });
+
+            // Only show batch codes whose container has been marked as dispatched
+            if (matchedDispatchedContainers.size === 0) {
+                continue;
+            }
+
+            const fallbackDispatchedContainer = groupContainerList.find((c) =>
+                dispatchedContainerMap.has(normSpace(c))
+            );
+
+            for (const dItem of grp.dispatchItems) {
+                if (dItem.container) {
+                    const cKey = normSpace(dItem.container);
+                    if (dispatchedContainerMap.has(cKey)) {
+                        pouchDispatched += dItem.pouchPacked;
+                    }
+                } else if (fallbackDispatchedContainer) {
+                    pouchDispatched += dItem.pouchPacked;
+                }
+            }
+
+            // Pouch Leaked column = Leaked + X-Ray
+            const pouchLeakedTotal = grp.pouchLeaked + grp.xRay;
+            // Remaining Stock = Pouch Filled - (Pouch Dispatched + Pouch Leaked + X-Ray)
+            const remainingStock = grp.pouchFilled - (pouchDispatched + pouchLeakedTotal);
+
+            rows.push({
+                key: grp.key,
+                buyerName: grp.buyerName,
+                productName: grp.productName,
+                batch: grp.batch,
+                pouchFilled: grp.pouchFilled,
+                pouchPacked: grp.pouchPacked,
+                pouchDispatched,
+                pouchLeaked: grp.pouchLeaked,
+                xRay: grp.xRay,
+                pouchLeakedTotal,
+                dueStock: remainingStock,
+                remainingStock,
+                containers: groupContainerList,
+                dispatchedContainers: Array.from(matchedDispatchedContainers),
+                firstDate: grp.firstDate,
+                latestDate: grp.latestDate,
+                dates: Array.from(grp.dates).sort()
+            });
+        }
+
+        rows.sort((a, b) => {
+            if (a.latestDate !== b.latestDate) return (b.latestDate || '').localeCompare(a.latestDate || '');
+            const bComp = (a.buyerName || '').localeCompare(b.buyerName || '');
+            if (bComp !== 0) return bComp;
+            const pComp = (a.productName || '').localeCompare(b.productName || '');
+            if (pComp !== 0) return pComp;
+            return (a.batch || '').localeCompare(b.batch || '');
+        });
+
+        res.status(200).json({
+            success: true,
+            data: rows
+        });
+    } catch (error) {
+        console.error('getFGStock error:', error);
+        res.status(500).json({
+            success: false,
+            message: error.message || 'Failed to compute FG stock'
         });
     }
 };
