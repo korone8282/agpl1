@@ -15,7 +15,8 @@ import {
   Search,
   X,
   ThermometerSnowflake,
-  Package
+  Package,
+  Plus
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { apiConnector } from '../../redux/Utils/apiConnector';
@@ -97,6 +98,69 @@ const getMaterialVariants = (mat) => {
   return arr;
 };
 
+const formatGrnLabel = (grnNo) => {
+  const s = String(grnNo || '').trim();
+  if (!s) return 'GRN';
+  return /^grn/i.test(s) ? s : `GRN ${s}`;
+};
+
+const getLocalDateStr = (d = new Date()) => {
+  const dateObj = d instanceof Date ? d : new Date(d);
+  if (isNaN(dateObj.getTime())) return '';
+  const yyyy = dateObj.getFullYear();
+  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const dd = String(dateObj.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+const allocateGrnsFifo = (activeGrns = [], targetQty = 0, usedByGrnMap = new Map(), preselectBlankIfZero = false) => {
+  const available = (activeGrns || [])
+    .map((g) => {
+      const usedBefore = usedByGrnMap.get(String(g.ledgerId)) || 0;
+      const availForRow = Math.max(0, parseFloat(((Number(g.remainingQty) || 0) - usedBefore).toFixed(4)));
+      return { ...g, availForRow };
+    })
+    .filter((g) => g.availForRow > 0);
+
+  if (available.length === 0) return [];
+
+  if (targetQty <= 0) {
+    if (!preselectBlankIfZero) return [];
+    const first = available[0];
+    return [
+      {
+        ledgerId: first.ledgerId,
+        grnNumber: first.grnNumber,
+        lotNumber: first.lotNumber || '',
+        maxQty: first.availForRow,
+        unit: first.unit || 'kg',
+        quantity: ''
+      }
+    ];
+  }
+
+  let remNeed = parseFloat(Number(targetQty).toFixed(4));
+  const allocations = [];
+  for (const g of available) {
+    if (remNeed <= 0) break;
+    const take = Math.min(g.availForRow, remNeed);
+    const roundedTake = parseFloat(take.toFixed(4));
+    if (roundedTake > 0) {
+      allocations.push({
+        ledgerId: g.ledgerId,
+        grnNumber: g.grnNumber,
+        lotNumber: g.lotNumber || '',
+        maxQty: g.availForRow,
+        unit: g.unit || 'kg',
+        quantity: String(roundedTake)
+      });
+      usedByGrnMap.set(String(g.ledgerId), (usedByGrnMap.get(String(g.ledgerId)) || 0) + roundedTake);
+      remNeed = parseFloat((remNeed - roundedTake).toFixed(4));
+    }
+  }
+  return allocations;
+};
+
 const ING_HISTORY_STORAGE_KEY = 'agpl_recipe_ing_history_v1';
 const MAX_ING_HISTORY = 5;
 
@@ -117,7 +181,14 @@ const saveStoredIngHistory = (mapObj) => {
   }
 };
 
-const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipControls = null }) => {
+const MaterialIssue = ({
+  embedded = false,
+  onSlipContextChange = null,
+  slipControls = null,
+  batchCode = '',
+  onBatchCodeReset = null,
+  onRequireBatchFocus = null
+}) => {
   const navigate = useNavigate();
   const [orders, setOrders] = useState([]);
   const [recipes, setRecipes] = useState([]);
@@ -143,6 +214,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
   const [pouchPackSize, setPouchPackSize] = useState('');
   const [targetPouches, setTargetPouches] = useState('');
   const [issueDate, setIssueDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [localBatchCode, setLocalBatchCode] = useState('');
   const [issueItems, setIssueItems] = useState([]);
   const [substitutedRmByRow, setSubstitutedRmByRow] = useState({});
   const [ingHistoryMap, setIngHistoryMap] = useState(() => loadStoredIngHistory());
@@ -152,6 +224,9 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
   const [loading, setLoading] = useState(true);
   const [issuing, setIssuing] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyStartDate, setHistoryStartDate] = useState('');
+  const [historyEndDate, setHistoryEndDate] = useState('');
 
   useEffect(() => {
     fetchInitialData();
@@ -217,7 +292,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       const [orderRes, issueRes, rmRes, recRes] = await Promise.all([
         apiConnector(`${INVENTORY_MRP_URL}/production-orders?status=PLANNED`, 'GET'),
         apiConnector(`${INVENTORY_MRP_URL}/material-issues`, 'GET'),
-        apiConnector(`${INVENTORY_MRP_URL}/raw-materials`, 'GET'),
+        apiConnector(`${INVENTORY_MRP_URL}/raw-materials?includeGrns=true`, 'GET'),
         apiConnector(`${INVENTORY_MRP_URL}/recipes`, 'GET')
       ]);
 
@@ -385,6 +460,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
     validBatches,
     materials,
     cumulativeIssuedByRm,
+    usedByGrnMap,
     basis = 'BATCH',
     rYieldVal = 0,
     gYieldVal = 0,
@@ -451,8 +527,21 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
     const theoreticalEdibleQty = recipeEdibleKg;
     const theoreticalGrossQty = recipeGrossKg;
 
-    // For standard kg items, prefill with theoreticalGrossQty; for non-standard units (e.g. tin), let user select variant & enter tin qty
-    const actualIssued = isRmNonStd ? '' : theoreticalGrossQty;
+    const activeGrns = Array.isArray(matchedRm?.activeGrns) ? matchedRm.activeGrns : [];
+    const grnAllocations = allocateGrnsFifo(
+      activeGrns,
+      isRmNonStd ? 0 : theoreticalGrossQty,
+      usedByGrnMap,
+      isRmNonStd
+    );
+    const allocatedGrnSum = grnAllocations.reduce((s, a) => s + (parseFloat(a.quantity) || 0), 0);
+
+    // If material has non-zero GRNs, prefill Issue Stock from auto-allocated GRNs; otherwise fall back to theoreticalGrossQty
+    const actualIssued = isRmNonStd
+      ? ''
+      : activeGrns.length > 0
+      ? parseFloat(allocatedGrnSum.toFixed(4))
+      : theoreticalGrossQty;
     const actualIssuedNum = parseFloat(actualIssued) || 0;
     const previouslyIssued = cumulativeIssuedByRm.get(rmKey) || 0;
     const remaining = parseFloat((availStock - previouslyIssued - actualIssuedNum).toFixed(4));
@@ -479,6 +568,8 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       theoreticalEdibleQty,
       theoreticalGrossQty,
       availableStock: availStock,
+      activeGrns,
+      grnAllocations,
       actualIssuedQty: actualIssued,
       remainingStock: remaining,
       unit: stockUnit,
@@ -507,6 +598,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
     const activeSubMap = subMapOverride !== undefined ? subMapOverride : substitutedRmByRow;
     const items = [];
     const cumulativeIssuedByRm = new Map();
+    const usedByGrnMap = new Map();
 
     if (rec && rec.ingredients) {
       const effectiveRecipeYield = parseFloat(rYieldVal) || getRecipeStandardYieldKg(rec);
@@ -519,6 +611,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
             validBatches,
             materials,
             cumulativeIssuedByRm,
+            usedByGrnMap,
             basis,
             effectiveRecipeYield,
             gYieldVal,
@@ -543,6 +636,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
               validBatches,
               materials,
               cumulativeIssuedByRm,
+              usedByGrnMap,
               basis,
               effectiveRecipeYield,
               gYieldVal,
@@ -657,6 +751,15 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
         ? Number(newRm.unitWeightKg)
         : null;
 
+    const activeGrns = Array.isArray(newRm.activeGrns) ? newRm.activeGrns : [];
+    const grnAllocations = allocateGrnsFifo(
+      activeGrns,
+      isRmNonStd ? 0 : targetRow.theoreticalGrossQty,
+      new Map(),
+      isRmNonStd
+    );
+    const allocatedSum = grnAllocations.reduce((s, a) => s + (parseFloat(a.quantity) || 0), 0);
+
     const updated = [...issueItems];
     updated[rowIdx] = {
       ...targetRow,
@@ -670,7 +773,13 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       stockUnit,
       variants,
       unitWeightKg: selectedVariantKg,
-      actualIssuedQty: isRmNonStd ? '' : targetRow.theoreticalGrossQty
+      activeGrns,
+      grnAllocations,
+      actualIssuedQty: isRmNonStd
+        ? ''
+        : activeGrns.length > 0
+        ? parseFloat(allocatedSum.toFixed(4))
+        : targetRow.theoreticalGrossQty
     };
 
     // Recalculate remainingStock progressively across all rows
@@ -926,11 +1035,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
     }
   };
 
-  const handleActualQtyChange = (idx, value) => {
-    const updated = [...issueItems];
-    updated[idx].actualIssuedQty = value;
-
-    // Recalculate remainingStock progressively across all rows
+  const recalculateAllRemainingStock = (updated) => {
     const cumulative = new Map();
     updated.forEach((it) => {
       const rmKey = String(it.rawMaterialId || it.materialName).trim().toLowerCase();
@@ -940,7 +1045,205 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       it.remainingStock = parseFloat(((it.availableStock || 0) - usedBefore - thisIssued).toFixed(4));
       cumulative.set(rmKey, usedBefore + thisIssued);
     });
+    return updated;
+  };
 
+  const syncRowIssueFromGrns = (row) => {
+    const allocs = row.grnAllocations || [];
+    if (allocs.length === 0) {
+      return row;
+    }
+    const sum = allocs.reduce((s, a) => {
+      const n = parseFloat(a.quantity);
+      return s + (isNaN(n) || n < 0 ? 0 : n);
+    }, 0);
+    return {
+      ...row,
+      actualIssuedQty: parseFloat(sum.toFixed(4))
+    };
+  };
+
+  const handleGrnSelectChange = (rowIdx, allocIdx, newLedgerId) => {
+    const updated = [...issueItems];
+    const row = { ...updated[rowIdx] };
+
+    if (!newLedgerId) {
+      const nextAllocs = [...(row.grnAllocations || [])];
+      nextAllocs[allocIdx] = {
+        ...nextAllocs[allocIdx],
+        ledgerId: '',
+        grnNumber: '',
+        lotNumber: '',
+        maxQty: 0,
+        quantity: ''
+      };
+      row.grnAllocations = nextAllocs;
+      updated[rowIdx] = syncRowIssueFromGrns(row);
+      recalculateAllRemainingStock(updated);
+      setIssueItems(updated);
+      return;
+    }
+
+    const grns = row.activeGrns || [];
+    const chosen = grns.find((g) => String(g.ledgerId) === String(newLedgerId));
+    if (!chosen) return;
+
+    const usedInOtherRows = updated.reduce((acc, it, idx) => {
+      if (idx === rowIdx) return acc;
+      (it.grnAllocations || []).forEach((a) => {
+        if (String(a.ledgerId) === String(newLedgerId)) {
+          acc += parseFloat(a.quantity) || 0;
+        }
+      });
+      return acc;
+    }, 0);
+
+    const maxForThisRow = Math.max(0, parseFloat(((Number(chosen.remainingQty) || 0) - usedInOtherRows).toFixed(4)));
+    const nextAllocs = [...(row.grnAllocations || [])];
+    const prevQty = parseFloat(nextAllocs[allocIdx]?.quantity);
+    let initialQty = '';
+    if (!isNaN(prevQty) && prevQty > 0) {
+      initialQty = String(parseFloat(Math.min(prevQty, maxForThisRow).toFixed(4)));
+    } else if (!isNonStandardUnit(row.stockUnit || row.unit)) {
+      const otherAllocatedSum = nextAllocs.reduce(
+        (sum, a, i) => (i === allocIdx ? sum : sum + (parseFloat(a.quantity) || 0)),
+        0
+      );
+      const unmet = Math.max(0, parseFloat(((Number(row.theoreticalGrossQty) || 0) - otherAllocatedSum).toFixed(4)));
+      if (unmet > 0) {
+        initialQty = String(parseFloat(Math.min(maxForThisRow, unmet).toFixed(4)));
+      }
+    }
+
+    nextAllocs[allocIdx] = {
+      ledgerId: chosen.ledgerId,
+      grnNumber: chosen.grnNumber,
+      lotNumber: chosen.lotNumber || '',
+      maxQty: maxForThisRow,
+      unit: chosen.unit || row.stockUnit || 'kg',
+      quantity: initialQty
+    };
+    row.grnAllocations = nextAllocs;
+    updated[rowIdx] = syncRowIssueFromGrns(row);
+    recalculateAllRemainingStock(updated);
+    setIssueItems(updated);
+  };
+
+  const handleGrnQtyChange = (rowIdx, allocIdx, val) => {
+    const updated = [...issueItems];
+    const row = { ...updated[rowIdx] };
+    const nextAllocs = [...(row.grnAllocations || [])];
+    const alloc = nextAllocs[allocIdx];
+    if (!alloc) return;
+
+    const rmKey = String(row.rawMaterialId || row.materialName).trim().toLowerCase();
+    const usedInPriorRows = updated.slice(0, rowIdx).reduce((sum, it) => {
+      const itKey = String(it.rawMaterialId || it.materialName).trim().toLowerCase();
+      if (itKey !== rmKey) return sum;
+      const n = parseFloat(it.actualIssuedQty);
+      return sum + (isNaN(n) ? 0 : n);
+    }, 0);
+    const otherAllocsInRow = nextAllocs.reduce(
+      (sum, a, i) => (i === allocIdx ? sum : sum + (parseFloat(a.quantity) || 0)),
+      0
+    );
+    const rmAvailCap = Math.max(0, parseFloat(((Number(row.availableStock) || 0) - usedInPriorRows - otherAllocsInRow).toFixed(4)));
+    const grnAvailCap = Math.max(0, Number(alloc.maxQty) || 0);
+    const maxAllowed = Math.min(grnAvailCap, rmAvailCap);
+
+    let sanitizedVal = val;
+    if (val !== '') {
+      const parsed = parseFloat(val);
+      if (!isNaN(parsed)) {
+        if (parsed < 0) {
+          sanitizedVal = '0';
+        } else if (parsed > maxAllowed) {
+          sanitizedVal = String(parseFloat(maxAllowed.toFixed(4)));
+        }
+      }
+    }
+
+    nextAllocs[allocIdx] = {
+      ...alloc,
+      quantity: sanitizedVal
+    };
+    row.grnAllocations = nextAllocs;
+    updated[rowIdx] = syncRowIssueFromGrns(row);
+    recalculateAllRemainingStock(updated);
+    setIssueItems(updated);
+  };
+
+  const handleAddGrnAllocation = (rowIdx) => {
+    const updated = [...issueItems];
+    const row = { ...updated[rowIdx] };
+    const activeGrns = row.activeGrns || [];
+    const existingAllocs = row.grnAllocations || [];
+    const hasPendingBlank = existingAllocs.some((a) => !a.ledgerId);
+    if (hasPendingBlank) return;
+
+    const existingIds = new Set(existingAllocs.filter((a) => a.ledgerId).map((a) => String(a.ledgerId)));
+    const hasAvailable = activeGrns.some((g) => !existingIds.has(String(g.ledgerId)));
+    if (!hasAvailable) return;
+
+    row.grnAllocations = [
+      ...existingAllocs,
+      {
+        ledgerId: '',
+        grnNumber: '',
+        lotNumber: '',
+        maxQty: 0,
+        unit: row.stockUnit || 'kg',
+        quantity: ''
+      }
+    ];
+    updated[rowIdx] = syncRowIssueFromGrns(row);
+    recalculateAllRemainingStock(updated);
+    setIssueItems(updated);
+  };
+
+  const handleRemoveGrnAllocation = (rowIdx, allocIdx) => {
+    const updated = [...issueItems];
+    const row = { ...updated[rowIdx] };
+    const nextAllocs = (row.grnAllocations || []).filter((_, i) => i !== allocIdx);
+    row.grnAllocations = nextAllocs;
+    if (nextAllocs.length > 0) {
+      updated[rowIdx] = syncRowIssueFromGrns(row);
+    } else {
+      updated[rowIdx] = {
+        ...row,
+        actualIssuedQty: ''
+      };
+    }
+    recalculateAllRemainingStock(updated);
+    setIssueItems(updated);
+  };
+
+  const handleActualQtyChange = (idx, value) => {
+    const updated = [...issueItems];
+    const row = { ...updated[idx], actualIssuedQty: value };
+    const numVal = parseFloat(value);
+
+    // If this ingredient uses GRN allocations, keep FIFO GRN breakdown synced when Issue Stock is typed directly
+    if ((row.activeGrns || []).length > 0 && (row.grnAllocations || []).length > 0) {
+      if (!isNaN(numVal) && numVal >= 0) {
+        const usedByOthers = new Map();
+        updated.forEach((it, rIdx) => {
+          if (rIdx === idx) return;
+          (it.grnAllocations || []).forEach((a) => {
+            const q = parseFloat(a.quantity) || 0;
+            if (a.ledgerId && q > 0) {
+              usedByOthers.set(String(a.ledgerId), (usedByOthers.get(String(a.ledgerId)) || 0) + q);
+            }
+          });
+        });
+        row.grnAllocations = allocateGrnsFifo(row.activeGrns, numVal, usedByOthers, false);
+      } else {
+        row.grnAllocations = (row.grnAllocations || []).map((a) => ({ ...a, quantity: '' }));
+      }
+    }
+
+    updated[idx] = row;
+    recalculateAllRemainingStock(updated);
     setIssueItems(updated);
   };
 
@@ -971,6 +1274,13 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       return;
     }
 
+    const resolvedBatchCode = String(embedded ? batchCode : localBatchCode).trim().toUpperCase();
+    if (!resolvedBatchCode) {
+      toast.error('Batch code is required');
+      if (typeof onRequireBatchFocus === 'function') onRequireBatchFocus();
+      return;
+    }
+
     const activeRecObj = activeRecipe || activeOrder?.items?.[0]?.recipe;
     const rYNum = parseFloat(recipeYield) || getRecipeStandardYieldKg(activeRecObj) || 1;
     const gYNum = parseFloat(givenYield) || 0;
@@ -994,6 +1304,20 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       return;
     }
 
+    for (const it of issueItems) {
+      for (const alloc of (it.grnAllocations || [])) {
+        const qtyVal = parseFloat(alloc.quantity) || 0;
+        if (qtyVal <= 0) continue;
+        const maxVal = Number(alloc.maxQty) || 0;
+        if (qtyVal > maxVal + 0.0001) {
+          toast.error(
+            `${it.materialName}: ${formatGrnLabel(alloc.grnNumber)} only has ${format3Decimals(maxVal)} ${alloc.unit || it.stockUnit || 'kg'} available`
+          );
+          return;
+        }
+      }
+    }
+
     try {
       setIssuing(true);
       const packSizeSuffix = pouchPackSize ? ` (${formatPackSizeOption(pouchPackSize)})` : '';
@@ -1009,6 +1333,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
         recipeId: activeRecipe ? activeRecipe._id : null,
         batches: bCount,
         issueDate: issueDate || new Date().toISOString().split('T')[0],
+        batchCode: resolvedBatchCode,
         buyerName: activeRecipe?.buyerName || activeOrder?.buyerName || activeOrder?.items?.[0]?.recipe?.buyerName || 'General',
         productName: activeRecipe?.productName || activeOrder?.items?.[0]?.productName || 'Recipe Issue',
         kitchenSupervisor: supervisorLabel,
@@ -1016,7 +1341,15 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
           ...it,
           openingStock: it.availableStock !== undefined ? parseFloat(Number(it.availableStock).toFixed(4)) : undefined,
           closingStock: it.remainingStock !== undefined ? parseFloat(Number(it.remainingStock).toFixed(4)) : undefined,
-          actualIssuedQty: parseFloat((Number(it.actualIssuedQty) || 0).toFixed(4))
+          actualIssuedQty: parseFloat((Number(it.actualIssuedQty) || 0).toFixed(4)),
+          grnAllocations: (it.grnAllocations || [])
+            .filter((a) => a && a.ledgerId && parseFloat(a.quantity) > 0)
+            .map((a) => ({
+              ledgerId: a.ledgerId,
+              grnNumber: a.grnNumber,
+              lotNumber: a.lotNumber || '',
+              quantity: parseFloat(Number(a.quantity).toFixed(4))
+            }))
         })),
         notes:
           calcBasis === 'YIELD'
@@ -1151,6 +1484,11 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
         setActiveRecipe(null);
         setActiveOrder(null);
         setIssueItems([]);
+        if (embedded && typeof onBatchCodeReset === 'function') {
+          onBatchCodeReset();
+        } else {
+          setLocalBatchCode('');
+        }
         setSubstitutedRmByRow({});
         setNoOfBatches('1');
         setRecipeYield('');
@@ -1196,7 +1534,7 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
 
       {/* Issue Material Form */}
       <div className="relative z-30 bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
-        <form onSubmit={handleConfirmIssue} className="space-y-6">
+        <form onSubmit={(e) => e.preventDefault()} className="space-y-6">
           {/* Step 1: Mode Switcher (Left Top: Issue From | Right Top: Issued On) */}
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/10">
             <div className="flex flex-wrap items-center gap-2">
@@ -1642,12 +1980,26 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                 );
               })()}
 
-              {slipControls}
+              {slipControls || (
+                <div>
+                  <label className="block text-xs font-medium text-gray-300 mb-1">
+                    Batch Code <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. AG26L01"
+                    value={localBatchCode}
+                    onChange={(e) => setLocalBatchCode(e.target.value)}
+                    className="w-full h-[38px] bg-black border border-white/10 rounded-xl px-3.5 text-xs text-white font-mono uppercase placeholder-zinc-600 focus:outline-none focus:border-primary"
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <div
               className={`grid grid-cols-1 gap-4 ${
-                slipControls ? 'md:grid-cols-[1.2fr_0.95fr_1.25fr]' : 'md:grid-cols-2'
+                slipControls ? 'md:grid-cols-[1.2fr_0.95fr_1.25fr]' : 'md:grid-cols-3'
               }`}
             >
               <div>
@@ -1787,7 +2139,21 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                 );
               })()}
 
-              {slipControls}
+              {slipControls || (
+                <div>
+                  <label className="block text-xs font-medium text-gray-300 mb-1">
+                    Batch Code <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. AG26L01"
+                    value={localBatchCode}
+                    onChange={(e) => setLocalBatchCode(e.target.value)}
+                    className="w-full h-[38px] bg-black border border-white/10 rounded-xl px-3.5 text-xs text-white font-mono uppercase placeholder-zinc-600 focus:outline-none focus:border-primary"
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -1809,9 +2175,8 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                     <tr className="bg-white/5 border-b border-white/10 text-gray-400">
                       <th className="py-3 px-3 w-10 text-center font-mono text-gray-400">#</th>
                       <th className="py-3 px-4">Ingredient Name</th>
-                      <th className="py-3 px-4 text-right">Edible Kettle Qty</th>
-                      <th className="py-3 px-4 text-center">Loss Factor</th>
-                      <th className="py-3 px-4 text-right">Theoretical Gross</th>
+                      <th className="py-3 px-4">GRN Batch Select</th>
+                      <th className="py-3 px-4 text-right">Required Qty</th>
                       <th className="py-3 px-4 text-right font-semibold text-cyan-300">Available Stock</th>
                       <th className="py-3 px-4 text-right font-bold text-white">Issue Stock</th>
                       <th className="py-3 px-4 text-right font-semibold text-gray-200">Remaining Stock</th>
@@ -1897,11 +2262,150 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                               );
                             })()}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono text-gray-300">
-                            {format3Decimals(item.theoreticalEdibleQty)} {recipeUnit}
-                          </td>
-                          <td className="py-3 px-4 text-center font-mono text-orange-400">
-                            {format3Decimals(item.lossFactor)}
+                          <td className="py-3 px-3 align-top">
+                            {(() => {
+                              const activeGrns = item.activeGrns || [];
+                              const allocs = item.grnAllocations || [];
+                              const reqCompareQty =
+                                isNonStd && activeVariantKg > 0
+                                  ? parseFloat(((Number(item.theoreticalGrossQty) || 0) / activeVariantKg).toFixed(4))
+                                  : Number(item.theoreticalGrossQty) || 0;
+                              const allocSum = allocs.reduce(
+                                (sum, a) => sum + (parseFloat(a.quantity) || 0),
+                                0
+                              );
+                              const effectiveIssuedForCompare =
+                                allocs.length > 0 ? allocSum : (Number(item.actualIssuedQty) || 0);
+                              const shortfallQty = parseFloat(
+                                (reqCompareQty - effectiveIssuedForCompare).toFixed(4)
+                              );
+                              const excessQty = parseFloat(
+                                (effectiveIssuedForCompare - reqCompareQty).toFixed(4)
+                              );
+                              const needsMore = reqCompareQty > 0 && shortfallQty > 0.0001;
+                              const exceedsRequired = reqCompareQty > 0 && excessQty > 0.0001;
+
+                              if (activeGrns.length === 0) {
+                                return (
+                                  <div className="space-y-1">
+                                    <span className="text-[11px] font-mono text-zinc-500">
+                                      No active GRN
+                                    </span>
+                                    {exceedsRequired && (
+                                      <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[10px] font-mono font-semibold">
+                                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                                        Exceeds required (+{format3Decimals(excessQty)} {stockUnit})
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              const selectedElsewhere = new Set(
+                                allocs.filter((a) => a.ledgerId).map((a) => String(a.ledgerId))
+                              );
+                              const hasPendingBlank = allocs.some((a) => !a.ledgerId);
+                              const hasMoreGrns =
+                                !hasPendingBlank &&
+                                activeGrns.some((g) => !selectedElsewhere.has(String(g.ledgerId)));
+
+                              return (
+                                <div className="space-y-1.5 min-w-[260px]">
+                                  {allocs.map((alloc, allocIdx) => {
+                                    const otherIds = new Set(
+                                      allocs
+                                        .filter((a, i) => i !== allocIdx && a.ledgerId)
+                                        .map((a) => String(a.ledgerId))
+                                    );
+                                    const optionsForSlot = activeGrns.filter(
+                                      (g) =>
+                                        (alloc.ledgerId && String(g.ledgerId) === String(alloc.ledgerId)) ||
+                                        !otherIds.has(String(g.ledgerId))
+                                    );
+                                    const isLastRow = allocIdx === allocs.length - 1;
+
+                                    return (
+                                      <div key={`${alloc.ledgerId || 'new'}_${allocIdx}`} className="flex flex-wrap items-center gap-1.5">
+                                        <select
+                                          value={alloc.ledgerId}
+                                          onChange={(e) => handleGrnSelectChange(idx, allocIdx, e.target.value)}
+                                          className={`flex-1 min-w-[130px] bg-black border rounded-lg px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-primary cursor-pointer ${
+                                            alloc.ledgerId
+                                              ? 'border-white/15 text-amber-300'
+                                              : 'border-primary/60 text-white'
+                                          }`}
+                                        >
+                                          <option value="">-- Select GRN --</option>
+                                          {optionsForSlot.map((g) => (
+                                            <option key={g.ledgerId} value={g.ledgerId}>
+                                              {formatGrnLabel(g.grnNumber)} - {format3Decimals(g.remainingQty)} {g.unit}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <input
+                                          type="number"
+                                          step="0.0001"
+                                          min="0"
+                                          max={alloc.ledgerId ? alloc.maxQty : undefined}
+                                          disabled={!alloc.ledgerId}
+                                          placeholder="Qty"
+                                          value={alloc.quantity}
+                                          onChange={(e) => handleGrnQtyChange(idx, allocIdx, e.target.value)}
+                                          title={
+                                            alloc.ledgerId
+                                              ? `Available in ${formatGrnLabel(alloc.grnNumber)}: ${format3Decimals(alloc.maxQty)} ${alloc.unit || stockUnit}`
+                                              : 'Select a GRN first'
+                                          }
+                                          className="w-16 bg-black border border-white/15 text-white text-right rounded-lg px-1.5 py-1 text-[11px] font-mono font-bold focus:outline-none focus:border-primary disabled:opacity-40"
+                                        />
+                                        <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                                          {alloc.unit || stockUnit}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveGrnAllocation(idx, allocIdx)}
+                                          title="Remove GRN"
+                                          className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
+                                        >
+                                          <X className="w-3 h-3" />
+                                        </button>
+
+                                        {isLastRow && needsMore && (
+                                          <span className="text-[10px] font-mono text-emerald-400 whitespace-nowrap">
+                                            (+{format3Decimals(shortfallQty)} {stockUnit} more req.)
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {hasMoreGrns && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAddGrnAllocation(idx)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/10 hover:bg-primary/20 border border-primary/25 text-primary text-[10px] font-semibold transition-colors"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                        Add GRN
+                                      </button>
+                                    )}
+
+                                    {allocs.length === 0 && needsMore && (
+                                      <span className="text-[10px] font-mono text-emerald-400 whitespace-nowrap">
+                                        (+{format3Decimals(shortfallQty)} {stockUnit} more req.)
+                                      </span>
+                                    )}
+
+                                    {exceedsRequired && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[10px] font-mono font-semibold">
+                                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                                        Exceeds required (+{format3Decimals(excessQty)} {stockUnit})
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-3 px-4 text-right font-mono font-semibold text-gray-200">
                             {format3Decimals(item.theoreticalGrossQty)} {recipeUnit}
@@ -2018,12 +2522,13 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
 
               <div className="flex items-center justify-end gap-3 pt-6 border-t border-white/10 mt-6">
                 <button
-                  type="submit"
+                  type="button"
+                  onClick={handleConfirmIssue}
                   disabled={issuing}
                   className="px-6 py-2.5 rounded-xl bg-primary text-black font-semibold hover:bg-primary/90 disabled:opacity-50 text-sm shadow-lg shadow-primary/20 flex items-center gap-2"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  {issuing ? 'Deducting Stock...' : 'Confirm Issue & Deduct Warehouse Stock'}
+                  {issuing ? 'Deducting Stock...' : 'Confirm Issue'}
                 </button>
               </div>
             </div>
@@ -2032,38 +2537,146 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
       </div>
 
       {/* Previous Issues Audit Trail */}
-      <div className="relative z-10">
-        <h2 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
-          <History className="w-5 h-5 text-primary" />
-          Kitchen Store Material Issue History
-        </h2>
+      {(() => {
+        const hasHistoryFilter = Boolean(historySearch.trim() || historyStartDate || historyEndDate);
+        const isWithinLast5Days = (dateVal) => {
+          if (!dateVal) return false;
+          const d = new Date(dateVal);
+          if (isNaN(d.getTime())) return false;
+          const cutoff = new Date();
+          cutoff.setHours(0, 0, 0, 0);
+          cutoff.setDate(cutoff.getDate() - 4); // Today + previous 4 days = last 5 days
+          return d >= cutoff;
+        };
 
-        {loading ? (
-          <div className="py-12 flex justify-center">
-            <Loader />
-          </div>
-        ) : issues.length === 0 ? (
-          <div className="bg-secondary/10 border border-white/10 rounded-2xl p-8 text-center text-gray-400 text-sm">
-            No previous kitchen material issues logged yet.
-          </div>
-        ) : (
-          <div className="bg-secondary/10 border border-white/10 rounded-2xl overflow-hidden backdrop-blur-md">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-white/5 border-b border-white/10 text-gray-400 font-semibold uppercase tracking-wider">
-                    <th className="py-3 px-3 w-8 text-center"></th>
-                    <th className="py-3 px-4">Issue No</th>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Recipe / Product</th>
-                    <th className="py-3 px-4 text-center">Batches</th>
-                    <th className="py-3 px-4 text-center">Items Handed Over</th>
-                    <th className="py-3 px-4">Notes</th>
-                    <th className="py-3 px-4 text-center">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {issues.map((iss) => {
+        const filteredIssues = !hasHistoryFilter
+          ? (() => {
+              const recent = issues.filter((iss) => isWithinLast5Days(iss.issueDate || iss.createdAt));
+              return recent.length >= 7 ? recent : issues.slice(0, 7);
+            })()
+          : issues.filter((iss) => {
+              const dtVal = iss.issueDate || iss.createdAt;
+              const dtStr = dtVal ? getLocalDateStr(dtVal) : '';
+              if (historyStartDate && (!dtStr || dtStr < historyStartDate)) return false;
+              if (historyEndDate && (!dtStr || dtStr > historyEndDate)) return false;
+
+              if (!historySearch.trim()) return true;
+              const q = historySearch.trim().toLowerCase();
+              const itemMatches = (iss.items || []).some(
+                (it) =>
+                  (it.materialName && it.materialName.toLowerCase().includes(q)) ||
+                  (it.grnAllocations || []).some(
+                    (ga) => ga.grnNumber && ga.grnNumber.toLowerCase().includes(q)
+                  )
+              );
+              return (
+                (iss.issueNumber && iss.issueNumber.toLowerCase().includes(q)) ||
+                (iss.batchCode && iss.batchCode.toLowerCase().includes(q)) ||
+                (iss.productName && iss.productName.toLowerCase().includes(q)) ||
+                (iss.buyerName && iss.buyerName.toLowerCase().includes(q)) ||
+                (iss.notes && iss.notes.toLowerCase().includes(q)) ||
+                (iss.kitchenSupervisor && iss.kitchenSupervisor.toLowerCase().includes(q)) ||
+                (iss.productionOrder?.orderNumber && iss.productionOrder.orderNumber.toLowerCase().includes(q)) ||
+                itemMatches
+              );
+            });
+
+        return (
+          <div className="relative z-10">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+              <div>
+                <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  <History className="w-5 h-5 text-primary" />
+                  Kitchen Store Material Issue History
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative min-w-[220px] sm:min-w-[260px]">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    placeholder="Search issue no, recipe, material, GRN..."
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    className="w-full bg-black/60 border border-white/15 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-primary transition-colors"
+                  />
+                </div>
+                <input
+                  type="date"
+                  value={historyStartDate}
+                  onChange={(e) => setHistoryStartDate(e.target.value)}
+                  title="From Date"
+                  className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-primary"
+                />
+                <input
+                  type="date"
+                  value={historyEndDate}
+                  onChange={(e) => setHistoryEndDate(e.target.value)}
+                  title="To Date"
+                  className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-primary"
+                />
+                {hasHistoryFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHistorySearch('');
+                      setHistoryStartDate('');
+                      setHistoryEndDate('');
+                    }}
+                    className="text-xs text-gray-400 hover:text-white underline font-medium"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="py-12 flex justify-center">
+                <Loader />
+              </div>
+            ) : issues.length === 0 ? (
+              <div className="bg-secondary/10 border border-white/10 rounded-2xl p-8 text-center text-gray-400 text-sm">
+                No previous kitchen material issues logged yet.
+              </div>
+            ) : filteredIssues.length === 0 ? (
+              <div className="bg-secondary/10 border border-white/10 rounded-2xl p-8 text-center text-gray-400 text-sm">
+                {hasHistoryFilter
+                  ? 'No kitchen issues found matching active search / date filters.'
+                  : 'No kitchen issues recorded in the last 5 days. Use the search bar or date filters to view older issues.'}
+                {hasHistoryFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHistorySearch('');
+                      setHistoryStartDate('');
+                      setHistoryEndDate('');
+                    }}
+                    className="block mx-auto mt-2 text-xs text-primary hover:underline font-semibold"
+                  >
+                    Clear Search Filter
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="bg-secondary/10 border border-white/10 rounded-2xl overflow-hidden backdrop-blur-md">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-white/5 border-b border-white/10 text-gray-400 font-semibold uppercase tracking-wider">
+                        <th className="py-3 px-3 w-8 text-center"></th>
+                        <th className="py-3 px-4">Issue No</th>
+                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4">Recipe / Product</th>
+                        <th className="py-3 px-4 text-center">Batches</th>
+                        <th className="py-3 px-4 text-center">Items Handed Over</th>
+                        <th className="py-3 px-4">Notes</th>
+                        <th className="py-3 px-4 text-center">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {filteredIssues.map((iss) => {
                     const isExpanded = expandedIssueId === iss._id;
                     const totalQty = iss.totalIssuedKg || (iss.items || []).reduce((s, it) => s + (it.actualIssuedQty || 0), 0);
 
@@ -2085,7 +2698,12 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                               )}
                             </span>
                           </td>
-                          <td className="py-3 px-4 font-mono font-bold text-primary">{iss.issueNumber}</td>
+                          <td className="py-3 px-4 font-mono font-bold text-primary">
+                            <div>{iss.issueNumber}</div>
+                            {iss.batchCode && (
+                              <div className="text-[10px] font-mono text-cyan-300/90 mt-0.5">{iss.batchCode}</div>
+                            )}
+                          </td>
                           <td className="py-3 px-4 text-gray-300">{new Date(iss.issueDate).toLocaleDateString()}</td>
                           <td className="py-3 px-4 font-mono text-gray-200">
                             {iss.productName || iss.productionOrder?.orderNumber || 'Recipe Issue'}
@@ -2178,6 +2796,16 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
                                             <td className="py-2.5 px-3 font-mono text-gray-500">{itIdx + 1}</td>
                                             <td className="py-2.5 px-4 font-medium text-white">
                                               <div>{item.materialName}</div>
+                                              {Array.isArray(item.grnAllocations) && item.grnAllocations.length > 0 && (
+                                                <div className="text-[10px] font-mono text-amber-300/90 mt-0.5">
+                                                  {item.grnAllocations
+                                                    .map(
+                                                      (ga) =>
+                                                        `${formatGrnLabel(ga.grnNumber)}: ${format3Decimals(ga.quantity)} ${item.unit || 'kg'}`
+                                                    )
+                                                    .join(' | ')}
+                                                </div>
+                                              )}
                                             </td>
                                             <td className="py-2.5 px-4 text-right font-mono font-semibold text-cyan-300">
                                               {isItNonStd ? (
@@ -2239,7 +2867,9 @@ const MaterialIssue = ({ embedded = false, onSlipContextChange = null, slipContr
             </div>
           </div>
         )}
-      </div>
+          </div>
+        );
+      })()}
 
       {/* MINI POPOVER BESIDE INGREDIENT: Substitute / Change Issue Ingredient from Live Stock Ledger */}
       {swapModalRowIdx !== null && issueItems[swapModalRowIdx] && (

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Truck,
@@ -44,6 +44,59 @@ const getMaterialVariants = (mat) => {
   return arr;
 };
 
+const STANDARD_PURCHASE_UNITS = ['kg', 'g', 'L', 'ml', 'tin', 'can', 'bag', 'box', 'drum', 'pkt', 'pcs'];
+
+const getUnitOptionsForMaterial = (mat) => {
+  const base = String(mat?.baseUnit || '').trim();
+  const seen = new Set();
+  const list = [];
+  if (base) {
+    seen.add(base.toLowerCase());
+    list.push(base);
+  }
+  STANDARD_PURCHASE_UNITS.forEach((u) => {
+    if (!seen.has(u.toLowerCase())) {
+      seen.add(u.toLowerCase());
+      list.push(u);
+    }
+  });
+  return list;
+};
+
+const getUnitConversionFactor = (fromUnit, toUnit, unitWeightKg) => {
+  const f = String(fromUnit || '').trim().toLowerCase();
+  const t = String(toUnit || '').trim().toLowerCase();
+  if (!f || !t || f === t) return 1;
+
+  const getStdKgScale = (u) => {
+    if (['kg', 'kgs', 'l', 'ltr', 'litre', 'liter'].includes(u)) return 1;
+    if (['g', 'gm', 'gms', 'ml'].includes(u)) return 0.001;
+    return null;
+  };
+
+  const fStd = getStdKgScale(f);
+  const tStd = getStdKgScale(t);
+
+  if (fStd !== null && tStd !== null) return fStd / tStd;
+  const wt = Number(unitWeightKg) || 0;
+  if (wt <= 0) return null;
+  if (fStd === null && tStd !== null) return wt / tStd;
+  if (fStd !== null && tStd === null) return fStd / wt;
+  return 1;
+};
+
+const createEmptyGrnRow = (copyFrom = null) => ({
+  rawMaterialId: '',
+  materialSearch: '',
+  quantityReceived: '',
+  quantityUnit: 'kg',
+  purchaseRate: '',
+  rateUnit: 'Total',
+  unitWeightKg: '',
+  lotNumber: copyFrom ? copyFrom.lotNumber || '' : '',
+  expiryDate: copyFrom ? copyFrom.expiryDate || '' : ''
+});
+
 const getLocalDateStr = (d = new Date()) => {
   const dateObj = d instanceof Date ? d : new Date(d);
   if (isNaN(dateObj.getTime())) return '';
@@ -58,6 +111,8 @@ const GoodsReceipt = () => {
   const [materials, setMaterials] = useState([]);
   const [ledgerEntries, setLedgerEntries] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [filterStartDate, setFilterStartDate] = useState('');
+  const [filterEndDate, setFilterEndDate] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -80,6 +135,9 @@ const GoodsReceipt = () => {
   const [deletingEntry, setDeletingEntry] = useState(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
   const [showAddRowMenu, setShowAddRowMenu] = useState(false);
+  const [openMatRowIdx, setOpenMatRowIdx] = useState(null);
+  const [matHighlightIdx, setMatHighlightIdx] = useState(0);
+  const itemsListRef = useRef(null);
 
   // GRN Form State
   const [grnForm, setGrnForm] = useState({
@@ -87,21 +145,35 @@ const GoodsReceipt = () => {
     vendorInvoiceNumber: '',
     vendorName: '',
     receivedDate: getLocalDateStr(),
-    items: [
-      { rawMaterialId: '', quantityReceived: '', purchaseRate: '', unitWeightKg: '', lotNumber: '', expiryDate: '' }
-    ]
+    items: [createEmptyGrnRow()]
   });
 
   useEffect(() => {
     fetchData();
   }, []);
 
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (itemsListRef.current && !itemsListRef.current.contains(e.target)) {
+        setOpenMatRowIdx(null);
+      }
+    };
+    if (openMatRowIdx !== null) {
+      document.addEventListener('mousedown', handleOutside);
+      document.addEventListener('touchstart', handleOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [openMatRowIdx]);
+
   const fetchData = async () => {
     try {
       setLoading(true);
       const [matRes, ledgerRes] = await Promise.all([
         apiConnector(`${INVENTORY_MRP_URL}/raw-materials`, 'GET'),
-        apiConnector(`${INVENTORY_MRP_URL}/ledger?transactionType=GRN&limit=100`, 'GET')
+        apiConnector(`${INVENTORY_MRP_URL}/ledger?transactionType=GRN&limit=1000`, 'GET')
       ]);
 
       if (matRes.data?.success) setMaterials(matRes.data.data);
@@ -119,17 +191,7 @@ const GoodsReceipt = () => {
     const isCopy = mode === 'COPY' && prevRow;
     setGrnForm({
       ...grnForm,
-      items: [
-        ...grnForm.items,
-        {
-          rawMaterialId: '',
-          quantityReceived: '',
-          purchaseRate: '',
-          unitWeightKg: '',
-          lotNumber: isCopy ? prevRow.lotNumber || '' : '',
-          expiryDate: isCopy ? prevRow.expiryDate || '' : ''
-        }
-      ]
+      items: [...grnForm.items, createEmptyGrnRow(isCopy ? prevRow : null)]
     });
     setShowAddRowMenu(false);
   };
@@ -137,21 +199,66 @@ const GoodsReceipt = () => {
   const removeItemRow = (idx) => {
     const updated = grnForm.items.filter((_, i) => i !== idx);
     setGrnForm({ ...grnForm, items: updated });
+    if (openMatRowIdx === idx) setOpenMatRowIdx(null);
   };
 
   const updateItemRow = (idx, field, value) => {
     const updated = [...grnForm.items];
-    updated[idx][field] = value;
+    updated[idx] = { ...updated[idx], [field]: value };
     if (field === 'rawMaterialId') {
       const mat = materials.find((m) => m._id === value);
       const vars = getMaterialVariants(mat);
+      const defUnit = mat?.baseUnit || 'kg';
+      updated[idx].materialSearch = mat ? mat.name : '';
+      updated[idx].quantityUnit = defUnit;
+      updated[idx].rateUnit = 'Total';
       updated[idx].unitWeightKg = isNonStandardUnit(mat?.baseUnit) && vars.length > 0 ? String(vars[0]) : '';
     }
     setGrnForm({ ...grnForm, items: updated });
   };
 
+  const handleMaterialSearchChange = (idx, text) => {
+    const updated = [...grnForm.items];
+    updated[idx] = {
+      ...updated[idx],
+      materialSearch: text,
+      rawMaterialId: text.trim() === '' ? '' : updated[idx].rawMaterialId
+    };
+    const selectedMat = materials.find((m) => m._id === updated[idx].rawMaterialId);
+    if (selectedMat && selectedMat.name.toLowerCase() !== text.trim().toLowerCase()) {
+      updated[idx].rawMaterialId = '';
+    }
+    setGrnForm({ ...grnForm, items: updated });
+    setOpenMatRowIdx(idx);
+    setMatHighlightIdx(0);
+  };
+
+  const handleSelectMaterial = (idx, mat) => {
+    updateItemRow(idx, 'rawMaterialId', mat._id);
+    setOpenMatRowIdx(null);
+    setMatHighlightIdx(0);
+  };
+
+  const getFilteredMaterialsForRow = (searchVal) => {
+    const q = String(searchVal || '').trim().toLowerCase();
+    const sorted = [...materials].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    if (!q) return sorted.slice(0, 40);
+    return sorted
+      .filter(
+        (m) =>
+          (m.name && m.name.toLowerCase().includes(q)) ||
+          (m.code && m.code.toLowerCase().includes(q)) ||
+          (m.baseUnit && m.baseUnit.toLowerCase().includes(q))
+      )
+      .slice(0, 40);
+  };
+
   const handleSubmitGRN = async (e) => {
     e.preventDefault();
+    if (!grnForm.grnNumber.trim()) {
+      toast.error('GRN Number is required');
+      return;
+    }
     if (!grnForm.vendorName) {
       toast.error('Vendor name is required');
       return;
@@ -161,6 +268,25 @@ const GoodsReceipt = () => {
     if (invalid) {
       toast.error('All item rows must have material, quantity, and rate');
       return;
+    }
+
+    for (const row of grnForm.items) {
+      const mat = materials.find((m) => m._id === row.rawMaterialId);
+      if (!mat) continue;
+      const vars = getMaterialVariants(mat);
+      const wtKg = Number(row.unitWeightKg) || vars[0] || 0;
+      const qFactor = getUnitConversionFactor(row.quantityUnit || mat.baseUnit, mat.baseUnit, wtKg);
+      const isTotal = String(row.rateUnit || 'Total').toLowerCase() === 'total';
+      const rFactor = isTotal ? 1 : getUnitConversionFactor(row.rateUnit || mat.baseUnit, mat.baseUnit, wtKg);
+      if (qFactor === null || rFactor === null) {
+        const containerUnit = isNonStandardUnit(row.quantityUnit)
+          ? row.quantityUnit
+          : !isTotal && isNonStandardUnit(row.rateUnit)
+          ? row.rateUnit
+          : mat.baseUnit;
+        toast.error(`Please enter weight in kg per ${containerUnit} for ${mat.name}`);
+        return;
+      }
     }
 
     try {
@@ -173,9 +299,7 @@ const GoodsReceipt = () => {
           vendorInvoiceNumber: '',
           vendorName: '',
           receivedDate: getLocalDateStr(),
-          items: [
-            { rawMaterialId: '', quantityReceived: '', purchaseRate: '', unitWeightKg: '', lotNumber: '', expiryDate: '' }
-          ]
+          items: [createEmptyGrnRow()]
         });
         fetchData();
       }
@@ -220,6 +344,10 @@ const GoodsReceipt = () => {
 
     const qty = Number(editForm.quantity);
     const rate = Number(editForm.rate);
+    if (!String(editForm.grnNumber || '').trim()) {
+      toast.error('GRN Number is required');
+      return;
+    }
     if (isNaN(qty) || qty <= 0) {
       toast.error('Please enter a valid positive quantity');
       return;
@@ -280,17 +408,39 @@ const GoodsReceipt = () => {
     }
   };
 
-  const filteredEntries = ledgerEntries.filter((entry) => {
-    if (!searchTerm.trim()) return true;
-    const q = searchTerm.toLowerCase();
-    return (
-      (entry.grnNumber && entry.grnNumber.toLowerCase().includes(q)) ||
-      (entry.materialName && entry.materialName.toLowerCase().includes(q)) ||
-      (entry.lotNumber && entry.lotNumber.toLowerCase().includes(q)) ||
-      (entry.reason && entry.reason.toLowerCase().includes(q)) ||
-      (entry.unit && entry.unit.toLowerCase().includes(q))
-    );
-  });
+  const hasActiveHistoryFilter = Boolean(searchTerm.trim() || filterStartDate || filterEndDate);
+
+  const isWithinLast5Days = (dateVal) => {
+    if (!dateVal) return false;
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return false;
+    const cutoff = new Date();
+    cutoff.setHours(0, 0, 0, 0);
+    cutoff.setDate(cutoff.getDate() - 4); // Today + previous 4 days = last 5 days
+    return d >= cutoff;
+  };
+
+  const filteredEntries = !hasActiveHistoryFilter
+    ? (() => {
+        const recent = ledgerEntries.filter((entry) => isWithinLast5Days(entry.createdAt));
+        return recent.length >= 7 ? recent : ledgerEntries.slice(0, 7);
+      })()
+    : ledgerEntries.filter((entry) => {
+        const entryDateStr = entry.createdAt ? getLocalDateStr(entry.createdAt) : '';
+        if (filterStartDate && (!entryDateStr || entryDateStr < filterStartDate)) return false;
+        if (filterEndDate && (!entryDateStr || entryDateStr > filterEndDate)) return false;
+
+        if (!searchTerm.trim()) return true;
+        const q = searchTerm.toLowerCase();
+        return (
+          (entry.grnNumber && entry.grnNumber.toLowerCase().includes(q)) ||
+          (entry.materialName && entry.materialName.toLowerCase().includes(q)) ||
+          (entry.lotNumber && entry.lotNumber.toLowerCase().includes(q)) ||
+          (entry.vendor && entry.vendor.toLowerCase().includes(q)) ||
+          (entry.reason && entry.reason.toLowerCase().includes(q)) ||
+          (entry.unit && entry.unit.toLowerCase().includes(q))
+        );
+      });
 
   return (
     <div className="w-full min-h-screen bg-black text-white py-6 px-4 sm:px-6 lg:px-8">
@@ -317,7 +467,7 @@ const GoodsReceipt = () => {
         </div>
 
         {/* GRN Creation Form Card */}
-        <div className="bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
+        <div className="relative z-30 bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
           <div className="flex items-center gap-2 mb-6 border-b border-white/10 pb-4">
             <FileText className="w-5 h-5 text-primary" />
             <h2 className="text-lg font-bold text-white">Record New Material Inward (GRN)</h2>
@@ -326,10 +476,11 @@ const GoodsReceipt = () => {
           <form onSubmit={handleSubmitGRN} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">GRN Number (Optional)</label>
+                <label className="block text-xs font-medium text-gray-300 mb-1">GRN Number *</label>
                 <input
                   type="text"
-                  placeholder="Auto-generated if blank"
+                  required
+                  placeholder="e.g. GRN-101"
                   value={grnForm.grnNumber}
                   onChange={(e) => setGrnForm({ ...grnForm, grnNumber: e.target.value })}
                   className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
@@ -425,84 +576,233 @@ const GoodsReceipt = () => {
                 </div>
               </div>
 
-              <div className="space-y-3">
+              <div ref={itemsListRef} className="space-y-3">
                 {grnForm.items.map((row, idx) => {
                   const selectedMat = materials.find((m) => m._id === row.rawMaterialId);
                   const matVariants = getMaterialVariants(selectedMat);
-                  const isNonStd = isNonStandardUnit(selectedMat?.baseUnit);
+                  const baseUnit = selectedMat?.baseUnit || 'kg';
+                  const qtyUnit = row.quantityUnit || baseUnit;
+                  const rateUnit = row.rateUnit || 'Total';
+                  const isTotalRate = rateUnit.toLowerCase() === 'total';
+                  const unitOptions = getUnitOptionsForMaterial(selectedMat);
+
+                  const isBaseNonStd = isNonStandardUnit(baseUnit);
+                  const isQtyNonStd = isNonStandardUnit(qtyUnit);
+                  const isRateNonStd = !isTotalRate && isNonStandardUnit(rateUnit);
+                  const nonStdLabel = isQtyNonStd ? qtyUnit : isRateNonStd ? rateUnit : baseUnit;
                   const activeVariantKg = Number(row.unitWeightKg) || matVariants[0] || 0;
+
+                  const qtyFactor = getUnitConversionFactor(qtyUnit, baseUnit, activeVariantKg);
+                  const rateFactor = isTotalRate ? 1 : getUnitConversionFactor(rateUnit, baseUnit, activeVariantKg);
+                  const needsVariantBar =
+                    Boolean(selectedMat) && (isBaseNonStd || isQtyNonStd || isRateNonStd);
+
+                  const enteredQty = Number(row.quantityReceived) || 0;
+                  const enteredRate = Number(row.purchaseRate) || 0;
+                  const convertedQty = qtyFactor !== null ? enteredQty * qtyFactor : null;
+                  const convertedRate = isTotalRate
+                    ? convertedQty && convertedQty > 0
+                      ? enteredRate / convertedQty
+                      : null
+                    : rateFactor !== null
+                    ? enteredRate / rateFactor
+                    : null;
+                  const lineTotal = isTotalRate
+                    ? enteredQty > 0 && enteredRate >= 0
+                      ? enteredRate
+                      : null
+                    : convertedQty !== null && convertedRate !== null && enteredQty > 0 && enteredRate >= 0
+                    ? convertedQty * convertedRate
+                    : null;
+
+                  const matSuggestions =
+                    openMatRowIdx === idx ? getFilteredMaterialsForRow(row.materialSearch) : [];
+
                   return (
                     <div
                       key={idx}
-                      className="bg-black/40 p-3 rounded-xl border border-white/10 space-y-2"
+                      className={`relative bg-black/40 p-3 rounded-xl border border-white/10 space-y-2 ${
+                        openMatRowIdx === idx ? 'z-40' : 'z-10'
+                      }`}
                     >
-                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-                        <div className={isNonStd && matVariants.length > 0 ? "md:col-span-3" : "md:col-span-3"}>
-                          <select
-                            required
-                            value={row.rawMaterialId}
-                            onChange={(e) => updateItemRow(idx, 'rawMaterialId', e.target.value)}
-                            className="w-full bg-black border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-primary"
-                          >
-                            <option value="">-- Choose Raw Material --</option>
-                            {materials.map((m) => {
-                              const vars = getMaterialVariants(m);
-                              const varSuffix =
-                                isNonStandardUnit(m.baseUnit) && vars.length > 0
-                                  ? ` [${vars.map((v) => `${v}kg`).join(' / ')}]`
-                                  : '';
-                              return (
-                                <option key={m._id} value={m._id}>
-                                  {m.name} ({m.storageType} - {m.baseUnit}{varSuffix})
-                                </option>
-                              );
-                            })}
-                          </select>
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+                        {/* Material Searchbar Combobox */}
+                        <div className="md:col-span-3 relative">
+                          <div className="relative flex items-center">
+                            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 pointer-events-none" />
+                            <input
+                              type="text"
+                              autoComplete="off"
+                              placeholder="Search raw material..."
+                              value={row.materialSearch ?? (selectedMat?.name || '')}
+                              onFocus={() => {
+                                setOpenMatRowIdx(idx);
+                                setMatHighlightIdx(0);
+                              }}
+                              onChange={(e) => handleMaterialSearchChange(idx, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (openMatRowIdx !== idx) return;
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  if (matSuggestions.length > 0) {
+                                    setMatHighlightIdx((prev) => (prev + 1) % matSuggestions.length);
+                                  }
+                                } else if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  if (matSuggestions.length > 0) {
+                                    setMatHighlightIdx((prev) =>
+                                      prev <= 0 ? matSuggestions.length - 1 : prev - 1
+                                    );
+                                  }
+                                } else if (e.key === 'Enter') {
+                                  if (matSuggestions[matHighlightIdx]) {
+                                    e.preventDefault();
+                                    handleSelectMaterial(idx, matSuggestions[matHighlightIdx]);
+                                  }
+                                } else if (e.key === 'Escape') {
+                                  setOpenMatRowIdx(null);
+                                }
+                              }}
+                              className={`w-full bg-black border rounded-lg pl-8 pr-7 py-2 text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-primary ${
+                                row.rawMaterialId ? 'border-emerald-500/35' : 'border-white/10'
+                              }`}
+                            />
+                            {(row.materialSearch || row.rawMaterialId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const updated = [...grnForm.items];
+                                  updated[idx] = {
+                                    ...updated[idx],
+                                    rawMaterialId: '',
+                                    materialSearch: '',
+                                    unitWeightKg: ''
+                                  };
+                                  setGrnForm({ ...grnForm, items: updated });
+                                  setOpenMatRowIdx(idx);
+                                }}
+                                className="absolute right-2 text-zinc-500 hover:text-white"
+                                title="Clear"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          {openMatRowIdx === idx && (
+                            <div className="absolute left-0 right-0 mt-1 max-h-60 overflow-y-auto z-50 bg-[#121216] border border-white/15 rounded-xl shadow-2xl divide-y divide-white/5">
+                              {matSuggestions.length === 0 ? (
+                                <div className="px-3 py-2.5 text-xs text-zinc-500 font-mono">
+                                  No matching raw material
+                                </div>
+                              ) : (
+                                matSuggestions.map((m, mIdx) => {
+                                  const vars = getMaterialVariants(m);
+                                  const varSuffix =
+                                    isNonStandardUnit(m.baseUnit) && vars.length > 0
+                                      ? ` • ${vars.map((v) => `${v}kg`).join('/')}`
+                                      : '';
+                                  return (
+                                    <button
+                                      key={m._id}
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        handleSelectMaterial(idx, m);
+                                      }}
+                                      onMouseEnter={() => setMatHighlightIdx(mIdx)}
+                                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                                        mIdx === matHighlightIdx
+                                          ? 'bg-primary/15 text-white'
+                                          : 'hover:bg-white/5 text-zinc-200'
+                                      }`}
+                                    >
+                                      <span className="font-medium truncate">{m.name}</span>
+                                      <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                                        {m.baseUnit}{varSuffix}
+                                      </span>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          )}
                         </div>
 
+                        {/* Quantity + Unit Dropdown */}
                         <div className="md:col-span-2">
-                          <div className="relative">
+                          <div className="flex items-stretch">
                             <input
                               type="number"
                               step="0.001"
                               required
-                              placeholder={`Quantity${selectedMat ? ` (${selectedMat.baseUnit})` : ''}`}
+                              placeholder="Qty"
                               value={row.quantityReceived}
                               onChange={(e) => updateItemRow(idx, 'quantityReceived', e.target.value)}
-                              className="w-full bg-black border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-primary"
+                              className="w-full min-w-0 bg-black border border-white/10 rounded-l-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-primary"
                             />
+                            <select
+                              value={qtyUnit}
+                              onChange={(e) => updateItemRow(idx, 'quantityUnit', e.target.value)}
+                              title="Quantity Unit"
+                              className="bg-[#141418] border border-l-0 border-white/10 rounded-r-lg px-2 py-2 text-[11px] font-mono text-primary focus:outline-none focus:border-primary cursor-pointer shrink-0"
+                            >
+                              {unitOptions.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         </div>
 
-                        <div className="md:col-span-2">
-                          <input
-                            type="number"
-                            step="0.001"
-                            required
-                            placeholder={`Rate (₹/${selectedMat?.baseUnit || 'unit'})`}
-                            value={row.purchaseRate}
-                            onChange={(e) => updateItemRow(idx, 'purchaseRate', e.target.value)}
-                            className="w-full bg-black border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-primary"
-                          />
+                        {/* Rate + Unit Dropdown */}
+                        <div className="md:col-span-3">
+                          <div className="flex items-stretch">
+                            <input
+                              type="number"
+                              step="0.001"
+                              required
+                              placeholder={isTotalRate ? 'Amount (₹)' : 'Rate (₹)'}
+                              value={row.purchaseRate}
+                              onChange={(e) => updateItemRow(idx, 'purchaseRate', e.target.value)}
+                              className="w-full min-w-0 bg-black border border-white/10 rounded-l-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-primary"
+                            />
+                            <select
+                              value={rateUnit}
+                              onChange={(e) => updateItemRow(idx, 'rateUnit', e.target.value)}
+                              title="Price Basis"
+                              className="bg-[#141418] border border-l-0 border-white/10 rounded-r-lg px-2 py-2 text-[11px] font-mono text-emerald-300 focus:outline-none focus:border-primary cursor-pointer shrink-0"
+                            >
+                              <option value="Total">Total</option>
+                              {unitOptions.map((u) => (
+                                <option key={u} value={u}>
+                                  /{u}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
 
+                        {/* Lot / Batch No */}
                         <div className="md:col-span-2">
                           <input
                             type="text"
                             placeholder="Lot / Batch No"
                             value={row.lotNumber}
                             onChange={(e) => updateItemRow(idx, 'lotNumber', e.target.value)}
-                            className="w-full bg-black border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-primary"
+                            className="w-full bg-black border border-white/10 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-primary"
                           />
                         </div>
 
-                        <div className="md:col-span-3 flex items-center gap-2">
+                        {/* Expiry Date + Delete */}
+                        <div className="md:col-span-2 flex items-center gap-1.5">
                           <input
                             type="date"
                             title="Expiry Date"
                             value={row.expiryDate}
                             onChange={(e) => updateItemRow(idx, 'expiryDate', e.target.value)}
-                            className="flex-1 min-w-[145px] bg-black border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-primary"
+                            className="flex-1 min-w-0 bg-black border border-white/10 rounded-lg px-2 py-2 text-xs text-white focus:outline-none focus:border-primary"
                           />
                           {grnForm.items.length > 1 && (
                             <button
@@ -517,45 +817,64 @@ const GoodsReceipt = () => {
                         </div>
                       </div>
 
-                      {/* Variant Selector Dropdown Bar for Non-Standard Units */}
-                      {selectedMat && isNonStd && (
+                      {/* Variant Weight / Live Conversion Bar */}
+                      {(needsVariantBar ||
+                        (selectedMat &&
+                          (qtyUnit.toLowerCase() !== baseUnit.toLowerCase() ||
+                            (isTotalRate && enteredQty > 0 && enteredRate > 0) ||
+                            (!isTotalRate && rateUnit.toLowerCase() !== baseUnit.toLowerCase())))) && (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/5 text-xs">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[11px] font-semibold text-primary">
-                              Select {selectedMat.baseUnit} Variant (Kg / {selectedMat.baseUnit}):
-                            </span>
-                            {matVariants.length > 0 ? (
-                              <select
-                                value={row.unitWeightKg || matVariants[0]}
-                                onChange={(e) => updateItemRow(idx, 'unitWeightKg', e.target.value)}
-                                className="bg-black border border-primary/40 rounded-lg px-2.5 py-1 text-xs text-emerald-300 font-mono focus:outline-none focus:border-primary cursor-pointer"
-                              >
-                                {matVariants.map((v, vIdx) => (
-                                  <option key={vIdx} value={v}>
-                                    Variant {vIdx + 1}: 1 {selectedMat.baseUnit} = {format3Decimals(v)} kg
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] text-gray-400 font-mono">1 {selectedMat.baseUnit} =</span>
-                                <input
-                                  type="number"
-                                  step="0.001"
-                                  min="0"
-                                  placeholder="Weight in kg (e.g. 0.75)"
-                                  value={row.unitWeightKg}
+                          {needsVariantBar ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-semibold text-primary">
+                                1 {nonStdLabel} =
+                              </span>
+                              {isBaseNonStd && matVariants.length > 0 && nonStdLabel.toLowerCase() === baseUnit.toLowerCase() ? (
+                                <select
+                                  value={row.unitWeightKg || matVariants[0]}
                                   onChange={(e) => updateItemRow(idx, 'unitWeightKg', e.target.value)}
-                                  className="w-32 bg-black border border-primary/40 rounded-lg px-2.5 py-1 text-xs text-emerald-300 font-mono focus:outline-none focus:border-primary"
-                                />
-                                <span className="text-[11px] text-gray-400 font-mono">kg</span>
-                              </div>
-                            )}
-                          </div>
+                                  className="bg-black border border-primary/40 rounded-lg px-2.5 py-1 text-xs text-emerald-300 font-mono focus:outline-none focus:border-primary cursor-pointer"
+                                >
+                                  {matVariants.map((v, vIdx) => (
+                                    <option key={vIdx} value={v}>
+                                      {format3Decimals(v)} kg
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="number"
+                                    step="0.001"
+                                    min="0"
+                                    placeholder="kg"
+                                    value={row.unitWeightKg}
+                                    onChange={(e) => updateItemRow(idx, 'unitWeightKg', e.target.value)}
+                                    className="w-24 bg-black border border-primary/40 rounded-lg px-2 py-1 text-xs text-emerald-300 font-mono focus:outline-none focus:border-primary"
+                                  />
+                                  <span className="text-[11px] text-gray-400 font-mono">kg</span>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div />
+                          )}
 
-                          {activeVariantKg > 0 && Number(row.quantityReceived) > 0 && (
-                            <div className="text-[11px] font-mono text-emerald-400">
-                              Total Weight = {format3Decimals(Number(row.quantityReceived) * activeVariantKg)} kg ({format3Decimals(row.quantityReceived)} {selectedMat.baseUnit} × {format3Decimals(activeVariantKg)} kg)
+                          {convertedQty !== null && enteredQty > 0 && (
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-emerald-400">
+                              <span>
+                                Stock: +{format3Decimals(convertedQty)} {baseUnit}
+                              </span>
+                              {convertedRate !== null && enteredRate > 0 && (
+                                <span>
+                                  Rate: ₹{format3Decimals(convertedRate)}/{baseUnit}
+                                </span>
+                              )}
+                              {lineTotal !== null && (
+                                <span className="text-amber-300 font-bold">
+                                  Total: ₹{lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -579,20 +898,17 @@ const GoodsReceipt = () => {
         </div>
 
         {/* Recent GRN History Table */}
-        <div>
+        <div className="relative z-10">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
             <div>
               <h2 className="text-lg font-bold text-white flex items-center gap-2">
                 <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                 Recent Inward Shipments (GRN Audit Trail)
               </h2>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Audit trail of all recorded GRN receipts and live stock updates
-              </p>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              <div className="relative min-w-[220px] sm:min-w-[280px]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative min-w-[220px] sm:min-w-[260px]">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
                   type="text"
@@ -602,10 +918,28 @@ const GoodsReceipt = () => {
                   className="w-full bg-black/60 border border-white/15 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-emerald-400 transition-colors"
                 />
               </div>
-              {searchTerm && (
+              <input
+                type="date"
+                value={filterStartDate}
+                onChange={(e) => setFilterStartDate(e.target.value)}
+                title="From Date"
+                className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-400"
+              />
+              <input
+                type="date"
+                value={filterEndDate}
+                onChange={(e) => setFilterEndDate(e.target.value)}
+                title="To Date"
+                className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-400"
+              />
+              {hasActiveHistoryFilter && (
                 <button
                   type="button"
-                  onClick={() => setSearchTerm('')}
+                  onClick={() => {
+                    setSearchTerm('');
+                    setFilterStartDate('');
+                    setFilterEndDate('');
+                  }}
                   className="text-xs text-gray-400 hover:text-white underline font-medium"
                 >
                   Clear
@@ -624,14 +958,22 @@ const GoodsReceipt = () => {
             </div>
           ) : filteredEntries.length === 0 ? (
             <div className="bg-secondary/10 border border-white/10 rounded-2xl p-8 text-center text-gray-400 text-sm">
-              No inward shipments found matching &quot;{searchTerm}&quot;.
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                className="block mx-auto mt-2 text-xs text-emerald-400 hover:underline font-semibold"
-              >
-                Clear Search Filter
-              </button>
+              {hasActiveHistoryFilter
+                ? 'No inward shipments found matching active search / date filters.'
+                : 'No GRN inward shipments in the last 5 days. Use the search bar or date filters to view older records.'}
+              {hasActiveHistoryFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setFilterStartDate('');
+                    setFilterEndDate('');
+                  }}
+                  className="block mx-auto mt-2 text-xs text-emerald-400 hover:underline font-semibold"
+                >
+                  Clear Search Filter
+                </button>
+              )}
             </div>
           ) : (
             <div className="bg-secondary/10 border border-white/10 rounded-2xl overflow-hidden backdrop-blur-md">
@@ -777,9 +1119,10 @@ const GoodsReceipt = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-gray-300 mb-1">GRN Number</label>
+                  <label className="block text-xs font-medium text-gray-300 mb-1">GRN Number *</label>
                   <input
                     type="text"
+                    required
                     value={editForm.grnNumber}
                     onChange={(e) => setEditForm({ ...editForm, grnNumber: e.target.value })}
                     className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-primary"

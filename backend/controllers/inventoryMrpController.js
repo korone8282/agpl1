@@ -58,10 +58,107 @@ const parseExcelDate = (val) => {
     return null;
 };
 
-// Helper to generate concise 4-5 digit random code (e.g. GRN-48291, ISS-19284)
-const generate4to5DigitCode = (prefix) => {
-    const num = Math.floor(10000 + Math.random() * 90000);
-    return `${prefix}-${num}`;
+// Helper to generate sequential issue number ISS-{MM}{DD}{01,02,...}
+const generateSequentialIssueNumber = async (dateObj) => {
+    const dt = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
+    const prefix = `ISS-${mm}${dd}`;
+
+    const existing = await MaterialIssue.find({
+        issueNumber: { $regex: `^${prefix}\\d+$` }
+    })
+        .select('issueNumber')
+        .lean();
+
+    let maxSeq = 0;
+    existing.forEach((doc) => {
+        const suffix = String(doc.issueNumber || '').slice(prefix.length);
+        const num = parseInt(suffix, 10);
+        if (!isNaN(num) && num > maxSeq) maxSeq = num;
+    });
+
+    let nextSeq = maxSeq + 1;
+    let candidate = `${prefix}${String(nextSeq).padStart(2, '0')}`;
+    while (await MaterialIssue.exists({ issueNumber: candidate })) {
+        nextSeq += 1;
+        candidate = `${prefix}${String(nextSeq).padStart(2, '0')}`;
+    }
+    return candidate;
+};
+
+// Helper to compute active non-zero GRN lots per raw material (FIFO oldest first)
+const buildActiveGrnsMap = async (materialsList = []) => {
+    const grnEntries = await StockLedger.find({
+        transactionType: 'GRN',
+        quantity: { $gt: 0 }
+    })
+        .sort({ createdAt: 1, _id: 1 })
+        .lean();
+
+    const byMatId = new Map();
+    for (const entry of grnEntries) {
+        const key = String(entry.rawMaterial || '');
+        if (!key) continue;
+        if (!byMatId.has(key)) byMatId.set(key, []);
+        byMatId.get(key).push(entry);
+    }
+
+    const result = new Map();
+    for (const mat of materialsList) {
+        const matId = String(mat._id);
+        const currentStock = Number(mat.currentStock) || 0;
+        const rawEntries = byMatId.get(matId) || [];
+        if (currentStock <= 0 || rawEntries.length === 0) {
+            result.set(matId, []);
+            continue;
+        }
+
+        let explicitSum = 0;
+        rawEntries.forEach((e) => {
+            if (e.remainingQuantity !== null && e.remainingQuantity !== undefined) {
+                explicitSum += Math.max(0, Number(e.remainingQuantity) || 0);
+            }
+        });
+
+        let unallocatedLegacy = Math.max(0, parseFloat((currentStock - explicitSum).toFixed(4)));
+        const resolvedByIndex = new Array(rawEntries.length).fill(0);
+
+        // Allocate remaining stock for legacy pre-migration GRNs from newest to oldest
+        for (let i = rawEntries.length - 1; i >= 0; i--) {
+            const e = rawEntries[i];
+            if (e.remainingQuantity !== null && e.remainingQuantity !== undefined) {
+                resolvedByIndex[i] = Math.max(0, parseFloat(Number(e.remainingQuantity).toFixed(4)));
+            } else {
+                const take = Math.min(Number(e.quantity) || 0, unallocatedLegacy);
+                resolvedByIndex[i] = Math.max(0, parseFloat(take.toFixed(4)));
+                unallocatedLegacy = Math.max(0, parseFloat((unallocatedLegacy - take).toFixed(4)));
+            }
+        }
+
+        const activeList = [];
+        for (let i = 0; i < rawEntries.length; i++) {
+            const rem = resolvedByIndex[i];
+            if (rem > 0) {
+                const e = rawEntries[i];
+                activeList.push({
+                    ledgerId: String(e._id),
+                    grnNumber: (e.grnNumber || '').trim() || (e.lotNumber || '').trim() || 'GRN',
+                    lotNumber: e.lotNumber || '',
+                    remainingQty: rem,
+                    initialQty: Number(e.quantity) || 0,
+                    unit: e.unit || mat.baseUnit || 'kg',
+                    unitWeightKg: e.unitWeightKg || null,
+                    rate: Number(e.rate) || 0,
+                    expiryDate: e.expiryDate || null,
+                    createdAt: e.createdAt
+                });
+            }
+        }
+        result.set(matId, activeList);
+    }
+
+    return result;
 };
 
 // Helper to escape regex special characters
@@ -146,7 +243,7 @@ const ensureDocVariants = (doc) => {
 
 exports.getRawMaterials = async (req, res) => {
     try {
-        const { storageType, search, lowStock, expiringSoon } = req.query;
+        const { storageType, search, lowStock, expiringSoon, includeGrns } = req.query;
         let query = { isActive: true };
 
         if (storageType && ['Cold', 'Ambient'].includes(storageType)) {
@@ -162,10 +259,16 @@ exports.getRawMaterials = async (req, res) => {
         }
 
         let materials = await RawMaterial.find(query).sort({ name: 1 });
+        const grnMap = includeGrns === 'true' || includeGrns === '1'
+            ? await buildActiveGrnsMap(materials)
+            : null;
 
         const now = new Date();
         const enriched = materials.map(m => {
             const doc = ensureDocVariants(m.toObject());
+            if (grnMap) {
+                doc.activeGrns = grnMap.get(String(doc._id)) || [];
+            }
             if (doc.earliestExpiryDate) {
                 const exp = new Date(doc.earliestExpiryDate);
                 const diffTime = exp.getTime() - now.getTime();
@@ -1211,34 +1314,103 @@ exports.recordAdjustment = async (req, res) => {
 // 5. GOODS RECEIPT NOTE (GRN) & PRICE TRENDS
 // ==========================================
 
+const getUnitConversionFactor = (fromUnit, toUnit, unitWeightKg) => {
+    const f = String(fromUnit || '').trim().toLowerCase();
+    const t = String(toUnit || '').trim().toLowerCase();
+    if (!f || !t || f === t) return 1;
+
+    const getStdKgScale = (u) => {
+        if (['kg', 'kgs', 'l', 'ltr', 'litre', 'liter'].includes(u)) return 1;
+        if (['g', 'gm', 'gms', 'ml'].includes(u)) return 0.001;
+        return null;
+    };
+
+    const fStd = getStdKgScale(f);
+    const tStd = getStdKgScale(t);
+
+    if (fStd !== null && tStd !== null) {
+        return fStd / tStd;
+    }
+
+    const wt = Number(unitWeightKg) || 0;
+    if (wt <= 0) return null;
+
+    if (fStd === null && tStd !== null) {
+        // Container unit -> kg/g/L/ml
+        return wt / tStd;
+    }
+    if (fStd !== null && tStd === null) {
+        // kg/g/L/ml -> container unit
+        return fStd / wt;
+    }
+    return 1;
+};
+
 exports.recordGRN = async (req, res) => {
     try {
         const { grnNumber, vendorInvoiceNumber, vendorName, receivedDate, items } = req.body;
+
+        const cleanGrn = String(grnNumber || '').trim();
+        if (!cleanGrn) {
+            return res.status(400).json({ success: false, message: 'GRN Number is required' });
+        }
 
         if (!items || !Array.isArray(items) || items.length === 0) {
             return res.status(400).json({ success: false, message: 'GRN must contain at least one item' });
         }
 
         const date = receivedDate ? parseDateSafe(receivedDate) : new Date();
-        const autoGrn = grnNumber || generate4to5DigitCode('GRN');
+        const autoGrn = cleanGrn;
         const processedItems = [];
 
         for (const item of items) {
             const rawMat = await RawMaterial.findById(item.rawMaterialId);
             if (!rawMat) continue;
 
-            const qty = Number(item.quantityReceived) || 0;
-            const rate = Number(item.purchaseRate) || 0;
-            if (qty <= 0) continue;
-
-            const newStock = rawMat.currentStock + qty;
-            rawMat.currentStock = newStock;
-            rawMat.lastPurchaseRate = rate;
+            const rawQty = Number(item.quantityReceived) || 0;
+            const rawRate = Number(item.purchaseRate) || 0;
+            if (rawQty <= 0) continue;
 
             let itemVariantWeightKg =
                 item.unitWeightKg !== undefined && item.unitWeightKg !== null && item.unitWeightKg !== '' && Number(item.unitWeightKg) > 0
                     ? parseFloat(Number(item.unitWeightKg).toFixed(4))
-                    : rawMat.unitWeightKg || null;
+                    : rawMat.unitWeightKg || (Array.isArray(rawMat.unitWeightVariants) && Number(rawMat.unitWeightVariants[0]) > 0 ? Number(rawMat.unitWeightVariants[0]) : null);
+
+            const qtyUnit = item.quantityUnit ? String(item.quantityUnit).trim() : rawMat.baseUnit;
+            const rateUnit = item.rateUnit ? String(item.rateUnit).trim() : rawMat.baseUnit;
+            const isTotalRate = rateUnit.toLowerCase() === 'total';
+
+            const qtyFactor = getUnitConversionFactor(qtyUnit, rawMat.baseUnit, itemVariantWeightKg);
+            if (qtyFactor === null) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Please specify kg weight per ${isStandardBaseUnit(qtyUnit) ? rawMat.baseUnit : qtyUnit} for ${rawMat.name}`
+                });
+            }
+
+            const qty = parseFloat((rawQty * qtyFactor).toFixed(4));
+            if (qty <= 0) continue;
+
+            let rate = 0;
+            let totalAmount = 0;
+            if (isTotalRate) {
+                totalAmount = parseFloat(rawRate.toFixed(2));
+                rate = parseFloat((rawRate / qty).toFixed(4));
+            } else {
+                const rateFactor = getUnitConversionFactor(rateUnit, rawMat.baseUnit, itemVariantWeightKg);
+                if (rateFactor === null) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `Please specify kg weight per ${isStandardBaseUnit(rateUnit) ? rawMat.baseUnit : rateUnit} for ${rawMat.name}`
+                    });
+                }
+                rate = parseFloat((rawRate / rateFactor).toFixed(4));
+                totalAmount = parseFloat((qty * rate).toFixed(2));
+            }
+
+            const newStock = parseFloat((rawMat.currentStock + qty).toFixed(4));
+            rawMat.currentStock = newStock;
+            rawMat.lastPurchaseRate = rate;
 
             if (itemVariantWeightKg && !isStandardBaseUnit(rawMat.baseUnit)) {
                 const existingVariants = Array.isArray(rawMat.unitWeightVariants)
@@ -1279,23 +1451,31 @@ exports.recordGRN = async (req, res) => {
 
             await rawMat.save();
 
+            const unitNote = isTotalRate
+                ? ` (${rawQty} ${qtyUnit} for ₹${rawRate} total)`
+                : qtyUnit.toLowerCase() !== String(rawMat.baseUnit || '').toLowerCase() ||
+                  rateUnit.toLowerCase() !== String(rawMat.baseUnit || '').toLowerCase()
+                ? ` (${rawQty} ${qtyUnit} @ ₹${rawRate}/${rateUnit})`
+                : '';
+
             const ledger = await StockLedger.create({
                 rawMaterial: rawMat._id,
                 materialName: rawMat.name,
                 transactionType: 'GRN',
                 quantity: qty,
+                remainingQuantity: qty,
                 balanceAfter: newStock,
                 unit: rawMat.baseUnit,
                 unitWeightKg: itemVariantWeightKg,
                 rate: rate,
-                totalAmount: qty * rate,
+                totalAmount: totalAmount,
                 grnNumber: autoGrn,
                 vendor: vendorName || item.vendorName || '',
                 lotNumber: item.lotNumber || `LOT-${autoGrn}`,
                 expiryDate: item.expiryDate ? parseDateSafe(item.expiryDate) : undefined,
                 storageType: rawMat.storageType,
                 referenceId: vendorInvoiceNumber || '',
-                reason: `GRN from ${vendorName || 'Supplier'}`,
+                reason: `GRN from ${vendorName || 'Supplier'}${unitNote}`,
                 createdBy: req.body.createdBy || 'Store Manager',
                 createdAt: date
             });
@@ -1333,6 +1513,10 @@ exports.updateGRN = async (req, res) => {
         const entry = await StockLedger.findById(id);
         if (!entry) {
             return res.status(404).json({ success: false, message: 'GRN audit trail entry not found' });
+        }
+
+        if (grnNumber !== undefined && !String(grnNumber).trim()) {
+            return res.status(400).json({ success: false, message: 'GRN Number is required' });
         }
 
         const oldQty = Number(entry.quantity) || 0;
@@ -1408,6 +1592,17 @@ exports.updateGRN = async (req, res) => {
             }
         }
 
+        if (isMaterialChanged) {
+            entry.remainingQuantity = newQty;
+        } else {
+            const prevRem =
+                entry.remainingQuantity !== null && entry.remainingQuantity !== undefined
+                    ? Number(entry.remainingQuantity)
+                    : oldQty;
+            const alreadyIssued = Math.max(0, oldQty - prevRem);
+            entry.remainingQuantity = Math.max(0, parseFloat((newQty - alreadyIssued).toFixed(4)));
+        }
+
         entry.quantity = newQty;
         entry.rate = newRate;
         entry.totalAmount = newQty * newRate;
@@ -1419,7 +1614,7 @@ exports.updateGRN = async (req, res) => {
             if (!reason) entry.reason = `GRN from ${vendor}`;
         }
         if (reason !== undefined) entry.reason = reason;
-        if (grnNumber !== undefined) entry.grnNumber = grnNumber;
+        if (grnNumber !== undefined) entry.grnNumber = String(grnNumber).trim();
         if (unitWeightKg !== undefined) {
             entry.unitWeightKg =
                 unitWeightKg !== null && unitWeightKg !== '' && Number(unitWeightKg) > 0
@@ -2888,15 +3083,22 @@ exports.getPurchaseOrders = async (req, res) => {
 
 exports.createMaterialIssue = async (req, res) => {
     try {
-        const { productionOrderId, kitchenSupervisor, items, notes, buyerName, productName, batches, issueDate } = req.body;
+        const { productionOrderId, kitchenSupervisor, items, notes, buyerName, productName, batches, issueDate, batchCode } = req.body;
 
         if (!items || !Array.isArray(items) || items.length === 0) {
             return res.status(400).json({ success: false, message: 'Material issue must have items' });
         }
 
-        const autoIssueNumber = generate4to5DigitCode('ISS');
+        const normalizedBatchCode = String(batchCode || '').trim().toUpperCase();
+        if (!normalizedBatchCode) {
+            return res.status(400).json({ success: false, message: 'Batch code is required' });
+        }
+
+        const parsedIssueDate = issueDate ? parseDateSafe(issueDate) : parseDateSafe(new Date().toISOString().slice(0, 10));
+        const autoIssueNumber = await generateSequentialIssueNumber(parsedIssueDate);
         const processedItems = [];
-        const parsedIssueDate = issueDate ? parseDateSafe(issueDate) : new Date();
+        const allActiveMats = await RawMaterial.find({ isActive: true }).select('_id currentStock baseUnit').lean();
+        const activeGrnsMap = await buildActiveGrnsMap(allActiveMats);
 
         let resolvedBuyer = buyerName || '';
         let resolvedProduct = productName || '';
@@ -2925,7 +3127,13 @@ exports.createMaterialIssue = async (req, res) => {
             }
             if (!rawMat) continue;
 
-            const issuedQty = Number(it.actualIssuedQty) || 0;
+            const rawGrnAllocs = Array.isArray(it.grnAllocations)
+                ? it.grnAllocations.filter((a) => a && a.ledgerId && Number(a.quantity) > 0)
+                : [];
+            const grnAllocSum = rawGrnAllocs.reduce((sum, a) => sum + (Number(a.quantity) || 0), 0);
+            const issuedQty = rawGrnAllocs.length > 0
+                ? parseFloat(grnAllocSum.toFixed(4))
+                : (Number(it.actualIssuedQty) || 0);
             const theoreticalGross = Number(it.theoreticalGrossQty) || 0;
 
             const selectedUnitWeightKg =
@@ -2940,29 +3148,100 @@ exports.createMaterialIssue = async (req, res) => {
             const variance = issuedInKg - theoreticalGross;
             const variancePercent = theoreticalGross > 0 ? parseFloat(((variance / theoreticalGross) * 100).toFixed(4)) : 0;
 
-            // Deduct stock from RawMaterial
+            // Deduct total stock from RawMaterial
             const oldStock = rawMat.currentStock;
             const newStock = Math.max(0, parseFloat((rawMat.currentStock - issuedQty).toFixed(4)));
             rawMat.currentStock = newStock;
             await rawMat.save();
 
-            // Record in ledger
-            const ledgerEntry = await StockLedger.create({
-                rawMaterial: rawMat._id,
-                materialName: rawMat.name,
-                transactionType: 'KITCHEN_ISSUE',
-                quantity: -issuedQty,
-                balanceAfter: newStock,
-                unit: rawMat.baseUnit,
-                unitWeightKg: selectedUnitWeightKg,
-                rate: rawMat.lastPurchaseRate,
-                totalAmount: issuedQty * rawMat.lastPurchaseRate,
-                storageType: rawMat.storageType,
-                referenceId: autoIssueNumber,
-                reason: `Kitchen store issue for ${numBatches} batch(es) of ${resolvedProduct || 'Recipe'}${selectedUnitWeightKg ? ` [1 ${rawMat.baseUnit} = ${selectedUnitWeightKg} kg]` : ''}${productionOrderId ? ` (PO #${productionOrderId})` : ''}`,
-                createdBy: kitchenSupervisor || 'Kitchen Supervisor',
-                createdAt: parsedIssueDate
-            });
+            const matGrns = activeGrnsMap.get(String(rawMat._id)) || [];
+            const effRemById = new Map(matGrns.map((g) => [String(g.ledgerId), g.remainingQty]));
+            const lotsUsedList = [];
+            const savedGrnAllocations = [];
+
+            if (rawGrnAllocs.length > 0) {
+                let runningBal = oldStock;
+                for (const alloc of rawGrnAllocs) {
+                    const allocQty = parseFloat((Number(alloc.quantity) || 0).toFixed(4));
+                    if (allocQty <= 0) continue;
+                    const grnDoc = await StockLedger.findById(alloc.ledgerId);
+                    let usedGrnNo = alloc.grnNumber || '';
+                    let usedLotNo = alloc.lotNumber || '';
+                    let usedRate = rawMat.lastPurchaseRate || 0;
+
+                    if (grnDoc && grnDoc.transactionType === 'GRN') {
+                        const effAvail =
+                            grnDoc.remainingQuantity !== null && grnDoc.remainingQuantity !== undefined
+                                ? Number(grnDoc.remainingQuantity)
+                                : (effRemById.has(String(grnDoc._id)) ? effRemById.get(String(grnDoc._id)) : Number(grnDoc.quantity) || 0);
+                        grnDoc.remainingQuantity = Math.max(0, parseFloat((effAvail - allocQty).toFixed(4)));
+                        await grnDoc.save();
+                        usedGrnNo = grnDoc.grnNumber || usedGrnNo;
+                        usedLotNo = grnDoc.lotNumber || usedLotNo;
+                        usedRate = Number(grnDoc.rate) || usedRate;
+                    }
+
+                    runningBal = Math.max(0, parseFloat((runningBal - allocQty).toFixed(4)));
+                    const ledgerEntry = await StockLedger.create({
+                        rawMaterial: rawMat._id,
+                        materialName: rawMat.name,
+                        transactionType: 'KITCHEN_ISSUE',
+                        quantity: -allocQty,
+                        balanceAfter: runningBal,
+                        unit: rawMat.baseUnit,
+                        unitWeightKg: selectedUnitWeightKg,
+                        rate: usedRate,
+                        totalAmount: allocQty * usedRate,
+                        grnNumber: usedGrnNo,
+                        lotNumber: usedLotNo,
+                        storageType: rawMat.storageType,
+                        referenceId: autoIssueNumber,
+                        reason: `Kitchen store issue for ${numBatches} batch(es) of ${resolvedProduct || 'Recipe'}${usedGrnNo ? ` [GRN ${usedGrnNo}]` : ''}${selectedUnitWeightKg ? ` [1 ${rawMat.baseUnit} = ${selectedUnitWeightKg} kg]` : ''}${productionOrderId ? ` (PO #${productionOrderId})` : ''}`,
+                        createdBy: kitchenSupervisor || 'Kitchen Supervisor',
+                        createdAt: parsedIssueDate
+                    });
+
+                    lotsUsedList.push({
+                        ledgerId: ledgerEntry._id,
+                        grnNumber: usedGrnNo,
+                        lotNumber: usedLotNo,
+                        quantity: allocQty,
+                        rate: usedRate
+                    });
+                    if (grnDoc) {
+                        savedGrnAllocations.push({
+                            grnLedgerId: grnDoc._id,
+                            grnNumber: usedGrnNo,
+                            lotNumber: usedLotNo,
+                            quantity: allocQty,
+                            rate: usedRate
+                        });
+                    }
+                }
+            } else {
+                const ledgerEntry = await StockLedger.create({
+                    rawMaterial: rawMat._id,
+                    materialName: rawMat.name,
+                    transactionType: 'KITCHEN_ISSUE',
+                    quantity: -issuedQty,
+                    balanceAfter: newStock,
+                    unit: rawMat.baseUnit,
+                    unitWeightKg: selectedUnitWeightKg,
+                    rate: rawMat.lastPurchaseRate,
+                    totalAmount: issuedQty * rawMat.lastPurchaseRate,
+                    storageType: rawMat.storageType,
+                    referenceId: autoIssueNumber,
+                    reason: `Kitchen store issue for ${numBatches} batch(es) of ${resolvedProduct || 'Recipe'}${selectedUnitWeightKg ? ` [1 ${rawMat.baseUnit} = ${selectedUnitWeightKg} kg]` : ''}${productionOrderId ? ` (PO #${productionOrderId})` : ''}`,
+                    createdBy: kitchenSupervisor || 'Kitchen Supervisor',
+                    createdAt: parsedIssueDate
+                });
+
+                lotsUsedList.push({
+                    ledgerId: ledgerEntry._id,
+                    quantity: issuedQty,
+                    rate: rawMat.lastPurchaseRate
+                });
+            }
 
             processedItems.push({
                 rawMaterial: rawMat._id,
@@ -2978,11 +3257,8 @@ exports.createMaterialIssue = async (req, res) => {
                 recipeGrossKg: it.recipeGrossKg ? Number(it.recipeGrossKg) : null,
                 varianceQty: parseFloat(variance.toFixed(4)),
                 variancePercent,
-                lotsUsed: [{
-                    ledgerId: ledgerEntry._id,
-                    quantity: issuedQty,
-                    rate: rawMat.lastPurchaseRate
-                }]
+                lotsUsed: lotsUsedList,
+                grnAllocations: savedGrnAllocations
             });
         }
 
@@ -3004,6 +3280,7 @@ exports.createMaterialIssue = async (req, res) => {
             kitchenSupervisor: kitchenSupervisor || '',
             buyerName: resolvedBuyer || 'General',
             productName: resolvedProduct || (processedItems[0]?.materialName ? `Recipe for ${processedItems[0].materialName}` : 'Recipe Issue'),
+            batchCode: normalizedBatchCode,
             totalIssuedKg: parseFloat(totalIssuedKg.toFixed(4)),
             items: processedItems,
             notes: notes || ''
@@ -3033,7 +3310,7 @@ exports.deleteMaterialIssue = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Material issue not found' });
         }
 
-        // 1. Undo stock reductions for each raw material in the issue
+        // 1. Undo stock reductions for each raw material & restore per-GRN remaining balances
         for (const it of (issue.items || [])) {
             const issuedQty = Number(it.actualIssuedQty) || 0;
             if (issuedQty > 0) {
@@ -3047,8 +3324,25 @@ exports.deleteMaterialIssue = async (req, res) => {
                     });
                 }
                 if (rawMat) {
-                    rawMat.currentStock = Math.max(0, (rawMat.currentStock || 0) + issuedQty);
+                    rawMat.currentStock = Math.max(0, parseFloat(((rawMat.currentStock || 0) + issuedQty).toFixed(4)));
                     await rawMat.save();
+                }
+            }
+
+            if (Array.isArray(it.grnAllocations) && it.grnAllocations.length > 0) {
+                for (const alloc of it.grnAllocations) {
+                    const allocQty = Number(alloc.quantity) || 0;
+                    if (!alloc.grnLedgerId || allocQty <= 0) continue;
+                    const grnDoc = await StockLedger.findById(alloc.grnLedgerId);
+                    if (grnDoc && grnDoc.transactionType === 'GRN') {
+                        const currRem =
+                            grnDoc.remainingQuantity !== null && grnDoc.remainingQuantity !== undefined
+                                ? Number(grnDoc.remainingQuantity)
+                                : 0;
+                        const maxQty = Number(grnDoc.quantity) || (currRem + allocQty);
+                        grnDoc.remainingQuantity = parseFloat(Math.min(maxQty, currRem + allocQty).toFixed(4));
+                        await grnDoc.save();
+                    }
                 }
             }
         }

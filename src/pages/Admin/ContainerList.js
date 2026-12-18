@@ -1,18 +1,50 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { useSelector } from 'react-redux';
 import { EXPORT_URL } from '../../redux/Utils/constants';
 import Loader from '../../components/Loader';
 import { useNavigate } from 'react-router-dom';
-import { Box, ArrowUpRight, CheckCircle2, Clock, History, X, ChevronDown, ChevronRight, Trash2 } from "lucide-react";
+import { Box, ArrowUpRight, CheckCircle2, Clock, History, X, ChevronDown, ChevronRight, Trash2, Search } from "lucide-react";
 import { toast } from 'react-toastify';
 import PageTransition from '../PageTransition';
 
-const formatDateDMY = (dateVal) => {
-  if (!dateVal) return '—';
+const MONTH_OPTIONS = [
+  { value: '1', label: 'January' },
+  { value: '2', label: 'February' },
+  { value: '3', label: 'March' },
+  { value: '4', label: 'April' },
+  { value: '5', label: 'May' },
+  { value: '6', label: 'June' },
+  { value: '7', label: 'July' },
+  { value: '8', label: 'August' },
+  { value: '9', label: 'September' },
+  { value: '10', label: 'October' },
+  { value: '11', label: 'November' },
+  { value: '12', label: 'December' }
+];
+
+const getIsoDatePart = (dateVal) => {
+  if (!dateVal) return '';
   const iso = typeof dateVal === 'string' ? dateVal : new Date(dateVal).toISOString();
   const datePart = iso.slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) return datePart;
+  return /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart : '';
+};
+
+const isWithinLast10Days = (dateVal) => {
+  const datePart = getIsoDatePart(dateVal);
+  if (!datePart) return false;
+  const [y, m, d] = datePart.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (isNaN(dt.getTime())) return false;
+  const cutoff = new Date();
+  cutoff.setHours(0, 0, 0, 0);
+  cutoff.setDate(cutoff.getDate() - 9);
+  return dt >= cutoff;
+};
+
+const formatDateDMY = (dateVal) => {
+  const datePart = getIsoDatePart(dateVal);
+  if (!datePart) return '—';
   const [y, m, d] = datePart.split('-');
   return `${d}-${m}-${y}`;
 };
@@ -30,6 +62,10 @@ const ContainerList = () => {
   const [expandedHistoryId, setExpandedHistoryId] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [deletingHistoryId, setDeletingHistoryId] = useState(null);
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyMonth, setHistoryMonth] = useState('');
+  const [historyBuyer, setHistoryBuyer] = useState('');
+  const [historyProduct, setHistoryProduct] = useState('');
   const historyPopoverRef = useRef(null);
 
   const [info] = useState({
@@ -159,6 +195,83 @@ const ContainerList = () => {
 
   const [typeFilter, setTypeFilter] = useState("All"); // "All", "Export", "Domestic"
 
+  const historyBuyers = useMemo(() => {
+    const set = new Set();
+    dispatchedHistory.forEach((c) => {
+      (c.list || []).forEach((row) => {
+        if (row.buyerName) set.add(row.buyerName.trim());
+      });
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [dispatchedHistory]);
+
+  const historyProducts = useMemo(() => {
+    const set = new Set();
+    const bLow = historyBuyer.trim().toLowerCase();
+    dispatchedHistory.forEach((c) => {
+      (c.list || []).forEach((row) => {
+        if (bLow && (row.buyerName || '').trim().toLowerCase() !== bLow) return;
+        if (row.productName) set.add(row.productName.trim());
+      });
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [dispatchedHistory, historyBuyer]);
+
+  const hasHistoryFilters = Boolean(
+    historySearch.trim() || historyMonth || historyBuyer || historyProduct
+  );
+
+  const filteredHistory = useMemo(() => {
+    if (!hasHistoryFilters) {
+      const recent = dispatchedHistory.filter((item) =>
+        isWithinLast10Days(item.dispatchedAt || item.createdAt)
+      );
+      return recent.length >= 7 ? recent : dispatchedHistory.slice(0, 7);
+    }
+
+    const q = historySearch.trim().toLowerCase();
+    const bLow = historyBuyer.trim().toLowerCase();
+    const pLow = historyProduct.trim().toLowerCase();
+
+    return dispatchedHistory.filter((item) => {
+      const dateVal = item.dispatchedAt || item.createdAt;
+
+      if (historyMonth) {
+        const dp = getIsoDatePart(dateVal);
+        const mNum = dp ? String(parseInt(dp.split('-')[1], 10)) : '';
+        if (mNum !== String(historyMonth)) return false;
+      }
+
+      const list = item.list || [];
+      if (bLow && !list.some((r) => (r.buyerName || '').trim().toLowerCase() === bLow)) {
+        return false;
+      }
+      if (pLow && !list.some((r) => (r.productName || '').trim().toLowerCase() === pLow)) {
+        return false;
+      }
+
+      if (q) {
+        const nameMatch = (item.name || '').toLowerCase().includes(q);
+        const typeMatch = (item.type || '').toLowerCase().includes(q);
+        const rowMatch = list.some(
+          (r) =>
+            (r.buyerName || '').toLowerCase().includes(q) ||
+            (r.productName || '').toLowerCase().includes(q)
+        );
+        if (!nameMatch && !typeMatch && !rowMatch) return false;
+      }
+
+      return true;
+    });
+  }, [dispatchedHistory, hasHistoryFilters, historySearch, historyMonth, historyBuyer, historyProduct]);
+
+  const handleClearHistoryFilters = () => {
+    setHistorySearch('');
+    setHistoryMonth('');
+    setHistoryBuyer('');
+    setHistoryProduct('');
+  };
+
   const exportCount = arr.filter((v) => (v.type || "Export").toLowerCase() === "export").length;
   const domesticCount = arr.filter((v) => (v.type || "").toLowerCase() === "domestic").length;
 
@@ -254,7 +367,7 @@ const ContainerList = () => {
                   </button>
 
                   {showHistoryPopover && (
-                    <div className="absolute right-0 mt-2 w-[92vw] sm:w-[540px] max-h-[70vh] flex flex-col z-50 bg-[#111115] border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
+                    <div className="absolute right-0 mt-2 w-[94vw] sm:w-[660px] max-h-[75vh] flex flex-col z-50 bg-[#111115] border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
                       <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-[#16161b]">
                         <div className="flex items-center gap-2">
                           <History className="w-4 h-4 text-primary" />
@@ -262,7 +375,7 @@ const ContainerList = () => {
                             Dispatched Containers History
                           </span>
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-primary/15 text-primary border border-primary/30">
-                            {dispatchedHistory.length}
+                            {filteredHistory.length}
                           </span>
                         </div>
                         <button
@@ -277,14 +390,93 @@ const ContainerList = () => {
                         </button>
                       </div>
 
+                      {/* History Search & Filters */}
+                      <div className="px-3.5 py-2.5 bg-[#0d0d11] border-b border-white/10 space-y-2">
+                        <div className="flex items-center gap-2">
+                          <div className="relative flex-1">
+                            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="text"
+                              value={historySearch}
+                              onChange={(e) => setHistorySearch(e.target.value)}
+                              placeholder="Search container..."
+                              className="w-full h-[32px] bg-black border border-white/15 rounded-lg pl-8 pr-7 text-xs font-mono text-white placeholder-zinc-600 focus:outline-none focus:border-primary"
+                            />
+                            {historySearch && (
+                              <button
+                                type="button"
+                                onClick={() => setHistorySearch('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+                                title="Clear search"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                          {hasHistoryFilters && (
+                            <button
+                              type="button"
+                              onClick={handleClearHistoryFilters}
+                              className="h-[32px] px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-[11px] font-semibold transition-colors shrink-0"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <select
+                            value={historyMonth}
+                            onChange={(e) => setHistoryMonth(e.target.value)}
+                            className="h-[32px] bg-black border border-white/15 rounded-lg px-2.5 text-[11px] text-white focus:outline-none focus:border-primary"
+                          >
+                            <option value="">All Months</option>
+                            {MONTH_OPTIONS.map((m) => (
+                              <option key={m.value} value={m.value}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={historyBuyer}
+                            onChange={(e) => {
+                              setHistoryBuyer(e.target.value);
+                              setHistoryProduct('');
+                            }}
+                            className="h-[32px] bg-black border border-white/15 rounded-lg px-2.5 text-[11px] text-white focus:outline-none focus:border-primary"
+                          >
+                            <option value="">All Buyers</option>
+                            {historyBuyers.map((b) => (
+                              <option key={b} value={b}>
+                                {b}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={historyProduct}
+                            onChange={(e) => setHistoryProduct(e.target.value)}
+                            className="h-[32px] bg-black border border-white/15 rounded-lg px-2.5 text-[11px] text-white focus:outline-none focus:border-primary"
+                          >
+                            <option value="">All Products</option>
+                            {historyProducts.map((p) => (
+                              <option key={p} value={p}>
+                                {p}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
                       <div className="overflow-y-auto flex-1">
                         {loadingHistory ? (
                           <div className="py-10 flex justify-center">
                             <Loader />
                           </div>
-                        ) : dispatchedHistory.length === 0 ? (
+                        ) : filteredHistory.length === 0 ? (
                           <div className="py-10 px-4 text-center text-xs text-zinc-500 font-mono">
-                            No containers have been marked as dispatched yet.
+                            No dispatched containers found.
                           </div>
                         ) : (
                           <table className="w-full text-left border-collapse text-xs">
@@ -298,7 +490,7 @@ const ContainerList = () => {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-white/5">
-                              {dispatchedHistory.map((item, idx) => {
+                              {filteredHistory.map((item, idx) => {
                                 const isExp = expandedHistoryId === item._id;
                                 const sortedList = (item.list || [])
                                   .slice()
@@ -423,7 +615,7 @@ const ContainerList = () => {
                           <span className="truncate">Delete {deleteConfirm.item.name}?</span>
                         </p>
                         <p className="text-[11px] text-zinc-400 leading-snug">
-                          This permanently deletes the container from history and FG Stock.
+                          This permanently deletes the container from history, FG Stock, and Container Analytics.
                         </p>
                       </div>
                       <div className="flex items-center justify-end gap-2">

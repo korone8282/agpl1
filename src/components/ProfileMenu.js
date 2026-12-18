@@ -7,6 +7,7 @@ import { googleLogout } from '@react-oauth/google';
 import { motion } from "framer-motion";
 import { apiConnector } from '../redux/Utils/apiConnector';
 import { LOGOUT_API } from '../redux/Utils/constants';
+import { canManageMasterData } from '../utils/roles';
 import './ProfileMenu.css';
 
 const ProfileMenu = ({ onClose }) => {
@@ -40,6 +41,8 @@ const ProfileMenu = ({ onClose }) => {
   };
 
   const userId = userinfo?._id || userinfo?.id || '';
+  const allowMaster = canManageMasterData(userinfo);
+  const allowDirectory = true;
 
   const menuItems = [
     {
@@ -48,24 +51,32 @@ const ProfileMenu = ({ onClose }) => {
       action: () => navigate(`/admin/Profile/${userId}`),
       danger: false,
     },
-    {
-      id: "buyers-info",
-      label: "Buyers Info",
-      action: () => navigate("/admin/BuyerList"),
-      danger: false,
-    },
-    {
-      id: "product",
-      label: "Product",
-      action: () => navigate("/admin/ProductList"),
-      danger: false,
-    },
-    {
-      id: "manage-users",
-      label: "Manage Users",
-      action: () => navigate("/admin/Userlist"),
-      danger: false,
-    },
+    ...(allowMaster
+      ? [
+          {
+            id: "buyers-info",
+            label: "Buyers Info",
+            action: () => navigate("/admin/BuyerList"),
+            danger: false,
+          },
+          {
+            id: "product",
+            label: "Product",
+            action: () => navigate("/admin/ProductList"),
+            danger: false,
+          },
+        ]
+      : []),
+    ...(allowDirectory
+      ? [
+          {
+            id: "manage-users",
+            label: "Manage Users",
+            action: () => navigate("/admin/UserList"),
+            danger: false,
+          },
+        ]
+      : []),
     {
       id: "logout",
       label: "Logout",

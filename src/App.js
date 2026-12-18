@@ -21,6 +21,7 @@ import BuyerProducts from './pages/Admin/BuyerProducts'
 import Monthly from './pages/Admin/Monthly'
 import Product from './pages/Admin/Product'
 import DvN from './pages/Admin/DvN'
+import ContainerAnalytics from './pages/Admin/ContainerAnalytics'
 import ProductionGoal from './pages/Admin/ProductionGoal'
 import Production from './pages/Admin/Production'
 import Inventory from './pages/Admin/Inventory'
@@ -99,6 +100,7 @@ const App = () => {
    <Route path='ProductList' element={<Product/>}></Route>
    <Route path='Product-Data' element={<BuyerProducts/>}></Route>
    <Route path='Day-Night' element={<DvN/>}></Route>
+   <Route path='Container-Analytics' element={<ContainerAnalytics/>}></Route>
    <Route path='Pouch' element={<Pouch/>}></Route>
    <Route path='Dispatched/Dispatch-Report' element={<DispatchReport/>}></Route>
    <Route path='Graph/Dispatch-Graph' element={<DispGraph/>}></Route>

@@ -7,10 +7,12 @@ const {createData,
        readData,
        updateContainer,
        dispatchContainer,
-       getDispatchedHistory} = require('../controllers/container');
+       getDispatchedHistory,
+       getContainerAnalytics} = require('../controllers/container');
 
 router.get("/list",readAll);
 router.get("/dispatched-history", getDispatchedHistory);
+router.get("/analytics", getContainerAnalytics);
 router.put("/dispatch/:exportId", dispatchContainer);
 router.put("/update/:exportId", updateContainer);
 router.put("/read",readData);

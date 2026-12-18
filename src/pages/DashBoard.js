@@ -10,6 +10,7 @@ import {
   Boxes
 } from "lucide-react";
 import { Navigation } from '../components/Navigation';
+import { canAccessModule } from '../utils/roles';
 
 const cards = [
   { icon: FileText, label: "View Data" },
@@ -31,7 +32,7 @@ const items = [
     {name: "Buyer Data", path: "Product-Data"},
     {name: "Export Data", path: "Container-List"},
     {name: "Graph Report", path: "Graph"},
-    {name: "Day Vs Night", path: "Day-Night"}
+    {name: "Container Analytics", path: "Container-Analytics"}
   ],
   [
     {name: "Pouch Stock", path: "Pouch"},
@@ -69,7 +70,7 @@ export const Dashboard = () => {
     <div className="min-h-screen bg-black text-white flex flex-col md:flex-row relative">
       <Navigation />
 
-      <main className="flex-1 w-full md:ml-24 px-4 sm:px-8 lg:px-12 py-10 max-w-[1800px] mx-auto">
+      <main className={`flex-1 w-full ${['Create-Data-Filling','Create-Data-Kitchen','Create-Data-Dispatch','Production','Create-Exports','Goods-Receipt'].some((p) => canAccessModule(userinfo, p)) ? 'md:ml-24' : ''} px-4 sm:px-8 lg:px-12 py-10 max-w-[1800px] mx-auto`}>
         {/* Header Banner */}
         <div className="mb-10">
           <div className="flex items-center gap-2 mb-2">
@@ -83,6 +84,10 @@ export const Dashboard = () => {
         {/* 4 Pillar Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 w-full items-start">
           {cards.map((card, index) => {
+            const visibleItems = items[index].filter((item) =>
+              canAccessModule(userinfo, item.path, item.section)
+            );
+            if (visibleItems.length === 0) return null;
             const isCardOpen = isOpen === card.label;
             return (
               <motion.div
@@ -113,7 +118,7 @@ export const Dashboard = () => {
 
                   <div className="flex items-center gap-2 mt-2">
                     <span className="text-xs px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-zinc-400 font-mono">
-                      {items[index].length} Modules
+                      {visibleItems.length} Modules
                     </span>
                     <span className="text-xs text-primary font-medium">
                       {isCardOpen ? "Click to collapse" : "Click to view"}
@@ -130,7 +135,7 @@ export const Dashboard = () => {
                     transition={{ duration: 0.2 }}
                     className="px-5 pb-6 pt-2 border-t border-white/5 space-y-2.5"
                   >
-                    {items[index].map((item, i) => (
+                    {visibleItems.map((item, i) => (
                       <div
                         key={i}
                         onClick={(e) => {

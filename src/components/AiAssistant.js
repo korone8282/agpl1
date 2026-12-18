@@ -169,7 +169,7 @@ export const AiAssistant = ({ isOpen, onClose }) => {
     {
       role: 'assistant',
       content:
-        '👋 **Hello! I am your AGPL Factory Copilot.**\n\nI have live, real-time access to your databases (with **4-decimal precision**) across:\n- 🍲 **Kitchen Issue Calculator (By Yield & By Batch)**\n- 📦 **PO Pouch Tracker (Progressive Balances, Universal & Exclusive Pools)**\n- 🥫 **Raw Material Unit Variants (Tins/Cans ↔ Kg Conversions)**\n- 📋 **Production Orders, Cooking Yields & Filling Logs**\n- 🚢 **Export Container Manifests**\n\nI dynamically learn from your instructions. Ask me anything or give me a calculation!',
+        '👋 **Hello! I am your AGPL Factory Copilot.**\n\nI can search, cross-reference, and calculate live across **every section** of your ERP (with **4-decimal precision**):\n- 🏭 **Production, Monthly Pack-Size Reports, Day vs Night & Executive Briefings**\n- 🔍 **Batch Traceability (`AG26L01`), Pouch Match & FG Stock**\n- 🍲 **Recipe BOM, Live RM Costing & Calculations (By Batch / Yield / Pouches / Ingredient Stock)**\n- 🧾 **GRN Audit Trail, Active FIFO Lots, Vendor Spend, Warehouse Value & Expiry/FEFO Alerts**\n- ⚖️ **Kitchen Issues (`ISS-MMDD01`), Kitchen Variance Tracker, Production Goals & Costing**\n- 📦 **Pouch Stock (Cross-Year Carryover), PO Pouch Tracker & Active/Dispatched Containers**\n\nAsk any question, comparison, ranking, or calculation!',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -351,10 +351,12 @@ export const AiAssistant = ({ isOpen, onClose }) => {
           <Sparkles className="w-3 h-3 text-primary" /> Suggestions:
         </span>
         {(suggestions.length > 0 ? suggestions : [
-          "Show PO Pouch Tracker & progressive pouch balance",
-          "Show raw materials with unit variants (tins / kg)",
-          "What's the production plan for tomorrow?",
-          "Show Universal vs Exclusive pouch stock"
+          "Give me full factory summary for this month",
+          "Show monthly pack-size report",
+          "Show FG stock & remaining dispatched batches",
+          "Compare Day vs Night shift this week",
+          "What is our total warehouse stock value?",
+          "Show expiring raw materials & FEFO alerts"
         ]).map((prompt, i) => (
           <button
             key={i}
@@ -442,7 +444,7 @@ export const AiAssistant = ({ isOpen, onClose }) => {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask about tomorrow's plan, yields, pouch stock..."
+            placeholder="Ask anything: batches, FG stock, GRNs, recipes, variance, comparisons..."
             className="w-full pl-4 pr-12 py-3 rounded-2xl bg-black border border-white/10 text-white placeholder-zinc-500 text-xs focus:outline-none focus:border-primary resize-none font-mono"
             disabled={loading}
           />
@@ -457,7 +459,7 @@ export const AiAssistant = ({ isOpen, onClose }) => {
         </div>
         <div className="flex items-center justify-between mt-2 px-1 text-[10px] text-zinc-500 font-mono">
           <span>Press Enter to send • Direct live DB intelligence</span>
-          <span>AGPL Copilot v1.0</span>
+          <span>AGPL Copilot v2.0</span>
         </div>
       </div>
     </motion.div>

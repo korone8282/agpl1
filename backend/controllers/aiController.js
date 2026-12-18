@@ -11,6 +11,25 @@ const AiMemory = require('../models/aiMemoryModel');
 const KitchenVariance = require('../models/kitchenVarianceModel');
 const UniversalPouch = require('../models/universalPouchModel');
 const { getActiveYear, getDaysInMonth } = require('../utils/appYear');
+const {
+  parsePackSizeKg,
+  getMonthPouchesForYear,
+  resolveFollowUpContext,
+  handleBatchAndPouchMatch,
+  handleFGStock,
+  handleContainersAndExports,
+  handleGRNAndStockLedger,
+  handleExpiryAndPerishables,
+  handleMaterialIssueHistory,
+  handleKitchenVariance,
+  handleMonthlyPackSizeReport,
+  handleDayVsNight,
+  handleProductionGoals,
+  handleIncomingOrdersAndPOs,
+  handleRecipeBomAndCosting,
+  handleAnalyticsAndExecutive,
+  handleUniversalDeepSearch
+} = require('../utils/aiUniversalEngine');
 
 const stopWords = new Set([
   'raw', 'material', 'materials', 'stock', 'pouch', 'pouches', 'plan', 'plans', 'order', 'orders',
@@ -1347,7 +1366,7 @@ async function calculateIngredientConstrainedBatches(query, allProducts, decimal
 }
 
 // 5. PO POUCH TRACKER & PROGRESSIVE POUCH ALLOCATION (Universal vs Exclusive Pouches)
-async function calculatePoPouchTrackerSummary(query, allProducts) {
+async function calculatePoPouchTrackerSummary(query, allProducts, activeYear = 2026) {
   const currentMonth = new Date().getMonth() + 1;
   const [buyerOrders, universalPouches, fullProducts] = await Promise.all([
     BuyerOrder.find({}).sort({ orderDate: 1, createdAt: 1 }),
@@ -1362,17 +1381,17 @@ async function calculatePoPouchTrackerSummary(query, allProducts) {
       fullProducts.find(
         p => (p.name || '').trim().toLowerCase() === pNorm && (p.buyer || '').trim().toLowerCase() === bNorm
       ) || fullProducts.find(p => (p.name || '').trim().toLowerCase() === pNorm);
-    if (!matched || !Array.isArray(matched.pouches)) return 0;
-    const mEntry = matched.pouches[currentMonth - 1];
+    const pouchesArr = getMonthPouchesForYear(matched, activeYear);
+    const mEntry = pouchesArr[currentMonth - 1];
     return mEntry ? Number(mEntry.remain) || 0 : 0;
   };
 
   const getUniversalStock = (packSizeVal) => {
-    const psKg = normalizePackSizeKg(packSizeVal);
+    const psKg = parsePackSizeKg(packSizeVal);
     if (psKg <= 0) return 0;
-    const pool = universalPouches.find(u => Math.abs((Number(u.packSizeKg) || 0) - psKg) < 0.0005);
-    if (!pool || !Array.isArray(pool.pouches)) return 0;
-    const mEntry = pool.pouches[currentMonth - 1];
+    const pool = universalPouches.find(u => Math.abs(parsePackSizeKg(u.packSize || u.packSizeKg) - psKg) < 0.0005);
+    const pouchesArr = getMonthPouchesForYear(pool, activeYear);
+    const mEntry = pouchesArr[currentMonth - 1];
     return mEntry ? Number(mEntry.remain) || 0 : 0;
   };
 
@@ -1384,7 +1403,7 @@ async function calculatePoPouchTrackerSummary(query, allProducts) {
       fullProducts.find(
         p => (p.name || '').trim().toLowerCase() === pNorm && (p.buyer || '').trim().toLowerCase() === bNorm
       ) || fullProducts.find(p => (p.name || '').trim().toLowerCase() === pNorm);
-    return matched?.pouchType === 'UNIVERSAL' ? 'UNIVERSAL' : 'EXCLUSIVE';
+    return String(matched?.pouchType || '').toLowerCase() === 'universal' ? 'UNIVERSAL' : 'EXCLUSIVE';
   };
 
   const runningConsumedByPool = new Map();
@@ -1427,11 +1446,14 @@ async function calculatePoPouchTrackerSummary(query, allProducts) {
   });
 
   const universalPoolsSummary = universalPouches.map(u => {
-    const mEntry = Array.isArray(u.pouches) ? u.pouches[currentMonth - 1] : null;
+    const psKg = parsePackSizeKg(u.packSize || u.packSizeKg);
+    const pouchesArr = getMonthPouchesForYear(u, activeYear);
+    const mEntry = pouchesArr[currentMonth - 1] || null;
     return {
-      packSizeKg: u.packSizeKg,
-      label: u.label || `${Math.round(u.packSizeKg * 1000)}g Universal Pouch`,
+      packSizeKg: psKg,
+      label: u.name || u.label || `${Math.round(psKg * 1000)}g Universal Pouch`,
       stockIn: Number(mEntry?.stock) || 0,
+      prevBalance: Number(mEntry?.prevBalance) || 0,
       filled: Number(mEntry?.filled) || 0,
       wastage: Number(mEntry?.wastage) || 0,
       remain: Number(mEntry?.remain) || 0
@@ -1487,15 +1509,24 @@ async function generateContextualSuggestions(lastIntent, lastMatchedProduct, pre
       RawMaterial.countDocuments({ $expr: { $lte: ['$currentStock', '$minSafetyStock'] } }),
       ProductionOrder.findOne({ status: { $in: ['PLANNED', 'IN_PROGRESS'] } }).sort({ productionDate: -1 }),
       BuyerOrder.findOne({}).sort({ orderDate: -1 }),
-      Container.find({}).sort({ priority: 1 }).limit(1)
+      Container.find({ status: { $ne: 'Dispatched' } }).sort({ priority: 1 }).limit(1)
     ]);
+
+    if (lastIntent === 'GENERAL' || lastIntent === 'FACTORY_SUMMARY') {
+      suggestions.push(`Give me full factory summary for this month`);
+      suggestions.push(`Show monthly pack-size report`);
+      suggestions.push(`Show FG stock & remaining dispatched batches`);
+      suggestions.push(`Compare Day vs Night shift this week`);
+      suggestions.push(`What is our total warehouse stock value?`);
+      suggestions.push(`Show expiring raw materials & FEFO alerts`);
+    }
 
     if (samplePO && !suggestions.some(s => s.includes('PO-'))) {
       suggestions.push(`For ${samplePO.orderNumber} are there enough pouches and raw material?`);
     }
 
-    if (!suggestions.some(s => s.toLowerCase().includes('audit'))) {
-      suggestions.push(`Audit factory data for typos, pack sizes & variance`);
+    if (!suggestions.some(s => s.toLowerCase().includes('kitchen variance'))) {
+      suggestions.push(`Show kitchen variance report & wastage analytics`);
     }
 
     if (sampleBO && !suggestions.some(s => s.includes('buyer order'))) {
@@ -1526,8 +1557,8 @@ async function generateContextualSuggestions(lastIntent, lastMatchedProduct, pre
   }
 }
 
-// Call optional Gemini API with learned instructions injected
-async function callGeminiIfAvailable(userQuery, retrievedContext, learnedRules) {
+// Call optional Gemini API with learned instructions & recent conversation history injected
+async function callGeminiIfAvailable(userQuery, retrievedContext, learnedRules, history = []) {
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!apiKey) return null;
 
@@ -1536,11 +1567,15 @@ async function callGeminiIfAvailable(userQuery, retrievedContext, learnedRules) 
       ? `=== USER-LEARNED INSTRUCTIONS & CORRECTIONS (MUST STRICTLY FOLLOW) ===\n${learnedRules.map((r, i) => `${i + 1}. [${r.topic || 'RULE'}]: ${r.rule}`).join('\n')}\n\n`
       : '';
 
-    const systemPrompt = `You are the AGPL Factory Copilot & Operations AI Assistant.
-You have real-time live access to the AGPL factory databases (production orders, cooking yields, filling logs, pouch inventory, recipes, raw material stock, and containers).
+    const historySection = Array.isArray(history) && history.length > 0
+      ? `=== RECENT CONVERSATION HISTORY ===\n${history.slice(-6).map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 350)}`).join('\n')}\n\n`
+      : '';
+
+    const systemPrompt = `You are the AGPL Factory Copilot & Omniscient ERP Operations AI Assistant.
+You have live access to ALL AGPL factory databases: Kitchen, Filling, Dispatch, Costing, Production Goals, Monthly Pack-Size Reports, Buyer Data, Export & Domestic Containers (Active + Dispatched History), Day vs Night Shift Analytics, Pouch Stock (Exclusive & Universal with cross-year carryover), Pouch Match & Batch Code Traceability (AGYYMDD format), FG Stock, Filling List, Raw Materials & Unit Variants, GRN Audit Trail & Per-GRN Stock Lots, Perishable/FEFO Expiry Alerts, Recipe Master & BOM (By Batch / By Yield / By Pouches / By Ingredient Constraint + Live RM Costing), Kitchen Material Issues (ISS-MMDD01), Kitchen Variance Tracker, Purchase Planner (MRP), Production Orders, Master Buyer Orders, Incoming Material Orders, and Supplier Purchase Orders.
 ${rulesSection}
-Answer the user's questions clearly, concisely, and professionally using GitHub-flavored Markdown (bolding, tables, bullet points, numbers).
-Always base your factual answers on the provided live database context and adhere strictly to any user-learned instructions. If data is not found, state what was searched and suggest next steps.`;
+Answer the user's question directly, accurately, and concisely using GitHub-flavored Markdown (tables, bolding, bullet points, exact numbers).
+Always ground every fact and calculation strictly in the provided LIVE FACTORY DATA CONTEXT. Perform any requested arithmetic, comparisons, ratios, percentages, or summaries cleanly. Never invent missing database numbers.`;
 
     const promptPayload = {
       contents: [
@@ -1548,27 +1583,30 @@ Always base your factual answers on the provided live database context and adher
           role: "user",
           parts: [
             {
-              text: `${systemPrompt}\n\n=== LIVE FACTORY DATA CONTEXT ===\n${JSON.stringify(retrievedContext, null, 2)}\n\n=== USER QUESTION ===\n${userQuery}`
+              text: `${systemPrompt}\n\n${historySection}=== LIVE FACTORY DATA CONTEXT ===\n${JSON.stringify(retrievedContext, null, 2).slice(0, 28000)}\n\n=== USER QUESTION ===\n${userQuery}`
             }
           ]
         }
       ],
       generationConfig: {
         temperature: 0.2,
-        maxOutputTokens: 1000
+        maxOutputTokens: 1800
       }
     };
 
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(promptPayload)
-    });
+    const models = ['gemini-2.0-flash', 'gemini-1.5-flash'];
+    for (const modelName of models) {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(promptPayload)
+      });
 
-    if (res.ok) {
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return text;
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text) return text;
+      }
     }
   } catch (err) {
     console.error("Gemini API call failed, falling back to built-in generator:", err.message);
@@ -1683,8 +1721,14 @@ exports.chatWithAi = async (req, res) => {
 
     const activeYear = await getActiveYear(req);
     const timeframe = parseTimeframe(qLower, activeYear);
-    const allProducts = await Product.find({}, 'name buyer pouches dispatched');
-    const matchedProduct = findBestProductMatch(qLower, allProducts);
+    const allProducts = await Product.find({}, 'name buyer pouches yearlyPouches pouchType packSize universalPouchName dispatched');
+    const directMatchedProduct = findBestProductMatch(qLower, allProducts);
+    const directMatchedBuyer = findBuyerMatch(qLower, allProducts);
+    const followUp = !directMatchedProduct && !directMatchedBuyer
+      ? resolveFollowUpContext(q, history, allProducts, findBestProductMatch, findBuyerMatch)
+      : { inheritedProduct: null, inheritedBuyer: null };
+    const matchedProduct = directMatchedProduct || followUp.inheritedProduct;
+    const resolvedBuyer = directMatchedBuyer || followUp.inheritedBuyer || null;
 
     let answer = '';
     let intent = 'GENERAL';
@@ -1718,7 +1762,7 @@ exports.chatWithAi = async (req, res) => {
       qLower.includes('variance is very high') ||
       qLower.includes('high variance') ||
       qLower.includes('costing error') ||
-      (qLower.includes('check') && (qLower.includes('filling') || qLower.includes('kitchen') || qLower.includes('costing') || qLower.includes('variance') || qLower.includes('pack size') || qLower.includes('pouch count')));
+      (qLower.includes('check') && (qLower.includes('typo') || qLower.includes('anomaly') || qLower.includes('anomalies') || qLower.includes('pack size') || qLower.includes('pouch count')));
 
     if (isOrderFeasibility) {
       intent = 'ORDER_FEASIBILITY';
@@ -1955,6 +1999,318 @@ exports.chatWithAi = async (req, res) => {
         answer += `2. Update purchase rates and stock counts in **[Raw Material Ledger](/raw-materials)**.\n`;
         answer += `3. You can teach the AI custom tolerances anytime (e.g. *"Accept variance up to 12%"* or *"Max pouches per shift is 30000"*).`;
       }
+    }
+
+    // 4B. BATCH CODE TRACEABILITY & POUCH MATCH RECONCILIATION
+    else if (
+      /\bAG\d{2}[A-L]\d{2}[A-Z0-9]*\b/i.test(q) ||
+      qLower.includes('batch code') ||
+      qLower.includes('trace batch') ||
+      qLower.includes('pouch match') ||
+      qLower.includes('pouch mismatch') ||
+      qLower.includes('pouch diff') ||
+      qLower.includes('mismatched batch') ||
+      qLower.includes('leakage') ||
+      qLower.includes('leaked') ||
+      qLower.includes('x-ray') ||
+      qLower.includes('xray') ||
+      qLower.includes('foreign matter')
+    ) {
+      const resObj = await handleBatchAndPouchMatch(q, matchedProduct, resolvedBuyer, timeframe, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4C. FINISHED GOODS (FG) STOCK (Dispatched Container Batches)
+    else if (
+      qLower.includes('fg stock') ||
+      qLower.includes('fg inventory') ||
+      qLower.includes('finished good') ||
+      qLower.includes('due stock') ||
+      qLower.includes('dispatched stock')
+    ) {
+      const resObj = await handleFGStock(q, matchedProduct, resolvedBuyer, timeframe);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4D. KITCHEN MATERIAL ISSUE HISTORY (ISS-MMDD01) & RAW MATERIAL CONSUMPTION
+    else if (
+      /\bISS[-\s]?\d{4,}\b/i.test(q) ||
+      qLower.includes('issue history') ||
+      qLower.includes('slip history') ||
+      qLower.includes('recent kitchen issue') ||
+      qLower.includes('recent material issue') ||
+      qLower.includes('material issue history') ||
+      qLower.includes('kitchen issues') ||
+      qLower.includes('issued to kitchen') ||
+      qLower.includes('consumed in kitchen') ||
+      qLower.includes('which grn was used') ||
+      (/(how much|total|show|list)\b/.test(qLower) && qLower.includes('issued') && !qLower.includes('calculate'))
+    ) {
+      const resObj = await handleMaterialIssueHistory(q, matchedProduct, resolvedBuyer, timeframe, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4E. KITCHEN VARIANCE TRACKER & WASTAGE ANALYTICS
+    else if (
+      qLower.includes('kitchen variance') ||
+      qLower.includes('variance tracker') ||
+      qLower.includes('cooking variance') ||
+      qLower.includes('variance report') ||
+      qLower.includes('variance for') ||
+      qLower.includes('variance %') ||
+      qLower.includes('filled wastage') ||
+      qLower.includes('wastage kg')
+    ) {
+      const resObj = await handleKitchenVariance(q, matchedProduct, resolvedBuyer, timeframe, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4F. GRN AUDIT TRAIL, ACTIVE LOTS, VENDOR SPEND & PRICE TRENDS
+    else if (
+      /\bgrn\b/i.test(qLower) ||
+      qLower.includes('goods receipt') ||
+      qLower.includes('stock ledger') ||
+      qLower.includes('price trend') ||
+      qLower.includes('price history') ||
+      qLower.includes('latest rate') ||
+      qLower.includes('rate of ') ||
+      qLower.includes('purchase spend') ||
+      qLower.includes('vendor spend') ||
+      qLower.includes('supplier spend') ||
+      qLower.includes('active grn') ||
+      qLower.includes('active lots') ||
+      qLower.includes('fifo') ||
+      ((qLower.includes('vendor') || qLower.includes('supplier')) && !qLower.includes('purchase order'))
+    ) {
+      const resObj = await handleGRNAndStockLedger(q, timeframe, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4G. PERISHABLE / EXPIRY / FEFO ALERTS
+    else if (
+      qLower.includes('expir') ||
+      qLower.includes('perishable') ||
+      qLower.includes('fefo') ||
+      qLower.includes('shelf life') ||
+      qLower.includes('cold storage')
+    ) {
+      const resObj = await handleExpiryAndPerishables(q, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4H. MONTHLY DYNAMIC PACK-SIZE PERFORMANCE REPORT
+    else if (
+      qLower.includes('monthly report') ||
+      qLower.includes('monthly data') ||
+      qLower.includes('monthly summary') ||
+      qLower.includes('pack size report') ||
+      qLower.includes('pack size breakdown') ||
+      qLower.includes('by pack size')
+    ) {
+      const resObj = await handleMonthlyPackSizeReport(q, activeYear, timeframe, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4I. DAY VS NIGHT SHIFT COMPARISON
+    else if (
+      qLower.includes('day vs night') ||
+      qLower.includes('day and night') ||
+      qLower.includes('shift comparison') ||
+      /\bdvn\b/i.test(qLower) ||
+      qLower.includes('night shift') ||
+      qLower.includes('day shift')
+    ) {
+      const resObj = await handleDayVsNight(q, matchedProduct, resolvedBuyer, timeframe, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4J. PRODUCTION GOALS VS ACTUAL ACHIEVEMENT
+    else if (
+      qLower.includes('production goal') ||
+      qLower.includes('daily goal') ||
+      /\bgoals?\b/i.test(qLower) ||
+      qLower.includes('daily target')
+    ) {
+      const resObj = await handleProductionGoals(q, matchedProduct, resolvedBuyer, timeframe);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4K. INCOMING MATERIAL ORDERS & SUPPLIER PURCHASE ORDERS
+    else if (
+      qLower.includes('incoming material') ||
+      qLower.includes('material order') ||
+      qLower.includes('purchase order') ||
+      qLower.includes('expected delivery') ||
+      qLower.includes('in transit') ||
+      qLower.includes('pending po')
+    ) {
+      const resObj = await handleIncomingOrdersAndPOs(q, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4L. EXPORT & DOMESTIC CONTAINERS + DISPATCHED CONTAINER HISTORY
+    else if (
+      qLower.includes('container') ||
+      qLower.includes('manifest') ||
+      qLower.includes('export') ||
+      qLower.includes('domestic') ||
+      qLower.includes('shipment')
+    ) {
+      const resObj = await handleContainersAndExports(q, resolvedBuyer);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4M. RECIPE BOM + LIVE RM COSTING + BY-POUCHES SCALING CALCULATOR
+    else if (
+      !/(?:how\s+many|max(?:imum)?)\s+(?:kg\s+)?(?:batch|batches|yield)/i.test(qLower) &&
+      !/(?:could|can)\s+be\s+made/i.test(qLower) &&
+      (
+        qLower.includes('rm cost') ||
+        qLower.includes('raw material cost') ||
+        qLower.includes('recipe cost') ||
+        qLower.includes('cost per batch') ||
+        qLower.includes('by pouches') ||
+        qLower.includes('by pouch') ||
+        ((qLower.includes('recipe') || qLower.includes('bom') || qLower.includes('ingredient')) &&
+          !(/\d+(\.\d+)?\s*(?:kg|kgs|batch|batches)/i.test(qLower)) &&
+          !qLower.includes('by yield') &&
+          !qLower.includes('by batch')) ||
+        ((qLower.includes('calculate') || qLower.includes('need') || qLower.includes('require') || qLower.includes('ingredient') || qLower.includes('material') || qLower.includes('make')) &&
+          /\d+(?:,\d+)*\s*(?:pouches|pouch)\b/i.test(qLower) &&
+          Boolean(matchedProduct))
+      )
+    ) {
+      const resObj = await handleRecipeBomAndCosting(q, matchedProduct, resolvedBuyer, prefs);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4N. ANALYTICS: WAREHOUSE VALUATION, TOP RANKINGS, COMPARISONS, CATALOGS & EXECUTIVE SUMMARY
+    else if (
+      qLower.includes('warehouse value') ||
+      qLower.includes('inventory value') ||
+      qLower.includes('stock value') ||
+      qLower.includes('total value') ||
+      qLower.includes('stock worth') ||
+      qLower.includes('costliest') ||
+      qLower.includes('most expensive') ||
+      qLower.includes('all buyers') ||
+      qLower.includes('list buyers') ||
+      qLower.includes('how many buyers') ||
+      qLower.includes('buyer list') ||
+      qLower.includes('all products') ||
+      qLower.includes('list products') ||
+      qLower.includes('product list') ||
+      qLower.includes('how many products') ||
+      qLower.includes('products for ') ||
+      qLower.includes('skus for ') ||
+      qLower.includes('filling list') ||
+      qLower.includes('equipment') ||
+      qLower.includes('compare') ||
+      /\bvs\.?\b|\bversus\b/i.test(qLower) ||
+      /\b(top\s*\d+|highest|lowest|most\s+produced|worst|best|ranking|leaderboard)\b/i.test(qLower) ||
+      qLower.includes('factory summary') ||
+      qLower.includes('overall summary') ||
+      qLower.includes('executive summary') ||
+      qLower.includes('dashboard summary') ||
+      qLower.includes('full summary') ||
+      qLower.includes('briefing') ||
+      qLower.includes('overview') ||
+      qLower.includes('everything today') ||
+      qLower.includes('how did we do')
+    ) {
+      const resObj = await handleAnalyticsAndExecutive(q, allProducts, activeYear, timeframe, prefs, findBuyerMatch);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
     }
 
     // 5. PRODUCTION PLAN / SCHEDULE
@@ -2417,7 +2773,7 @@ exports.chatWithAi = async (req, res) => {
       qLower.includes('cooked') ||
       qLower.includes('made') ||
       qLower.includes('filled') ||
-      qLower.includes('how much') ||
+      (qLower.includes('how much') && !qLower.includes('in stock') && !qLower.includes('stock') && !qLower.includes('available')) ||
       (qLower.includes('yield') && !qLower.includes('recipe')) ||
       (timeframe.hasExplicitTimeframe && (qLower.includes('how many') || qLower.includes('total') || qLower.includes('count') || qLower.includes('pouch') || Boolean(matchedProduct)))
     ) {
@@ -2743,7 +3099,7 @@ exports.chatWithAi = async (req, res) => {
       (qLower.includes('universal') && qLower.includes('pouch'))
     ) {
       intent = 'PO_POUCH_TRACKER';
-      const trackerData = await calculatePoPouchTrackerSummary(q, allProducts);
+      const trackerData = await calculatePoPouchTrackerSummary(q, allProducts, activeYear);
       contextData = { query: q, trackerData };
 
       const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules);
@@ -2869,7 +3225,7 @@ exports.chatWithAi = async (req, res) => {
       }
     }
 
-    // 5. POUCH STOCK & REMAINING INVENTORY (Exclusive & Universal Pouch Pools)
+    // 5. POUCH STOCK & REMAINING INVENTORY (Exclusive & Universal Pouch Pools with Cross-Year Carryover)
     else if (
       qLower.includes('pouch') ||
       qLower.includes('pouches') ||
@@ -2883,12 +3239,17 @@ exports.chatWithAi = async (req, res) => {
 
       if (matchedProduct) {
         const fullProd = await Product.findById(matchedProduct._id);
-        const pouchType = fullProd?.pouchType || 'EXCLUSIVE';
-        const defaultPsKg = normalizePackSizeKg(fullProd?.defaultPackSizeKg || 0.25);
+        const pouchTypeRaw = String(fullProd?.pouchType || 'exclusive').toLowerCase();
+        const pouchType = pouchTypeRaw === 'universal' ? 'UNIVERSAL' : 'EXCLUSIVE';
+        const defaultPsKg = parsePackSizeKg(fullProd?.packSize || 0.25);
 
-        const monthPouch = matchedProduct.pouches[currentMonth - 1] || {};
-        const prevPouch = currentMonth > 1 ? matchedProduct.pouches[currentMonth - 2] : null;
-        const prevBal = Number(prevPouch?.remain) || 0;
+        const prodYearPouches = getMonthPouchesForYear(fullProd || matchedProduct, activeYear);
+        const monthPouch = prodYearPouches[currentMonth - 1] || {};
+        const prevPouch = currentMonth > 1 ? prodYearPouches[currentMonth - 2] : null;
+        const prevBal =
+          monthPouch.prevBalance !== undefined && monthPouch.prevBalance !== null && Number(monthPouch.prevBalance) !== 0
+            ? Number(monthPouch.prevBalance)
+            : Number(prevPouch?.remain) || 0;
         const stockIn = Number(monthPouch.stock) || 0;
 
         // Fetch current month filling usage
@@ -2915,155 +3276,118 @@ exports.chatWithAi = async (req, res) => {
 
         const calculatedBalance = prevBal + stockIn - filledMonth - wasteMonth;
         const matchedUnivPool =
-          pouchType === 'UNIVERSAL' && defaultPsKg > 0
-            ? universalPools.find(u => Math.abs((Number(u.packSizeKg) || 0) - defaultPsKg) < 0.0005)
+          pouchType === 'UNIVERSAL'
+            ? universalPools.find(
+                u =>
+                  (fullProd?.universalPouchName &&
+                    String(u.name || '').toLowerCase() === String(fullProd.universalPouchName).toLowerCase()) ||
+                  (defaultPsKg > 0 && Math.abs(parsePackSizeKg(u.packSize) - defaultPsKg) < 0.0005)
+              )
             : null;
-        const univBal = matchedUnivPool?.pouches?.[currentMonth - 1]?.remain ?? null;
+        const univYearPouches = matchedUnivPool ? getMonthPouchesForYear(matchedUnivPool, activeYear) : [];
+        const univBal = matchedUnivPool ? Number(univYearPouches[currentMonth - 1]?.remain ?? 0) : null;
 
         contextData = {
           product: matchedProduct.name,
           buyer: matchedProduct.buyer,
           pouchType,
-          defaultPackSizeKg: defaultPsKg,
+          packSizeKg: defaultPsKg,
+          activeYear,
           currentMonth,
           prevBal,
           stockIn,
           filledMonth,
           wasteMonth,
           remainingBalance: calculatedBalance,
+          universalPoolName: matchedUnivPool?.name || null,
           universalPoolBalance: univBal
         };
 
-        const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules);
+        const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
         if (geminiAns) {
           const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
-          return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions });
+          return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
         }
 
-        answer = `### 📦 Pouch Inventory: **${matchedProduct.name}**\n\n`;
-        answer += `**Buyer:** \`${matchedProduct.buyer}\` | **Pouch Mode:** \`${pouchType}\` | **Current Month:** Month ${currentMonth}\n\n`;
+        answer = `### 📦 Pouch Inventory: **${matchedProduct.name}** (${MONTH_NAMES[currentMonth - 1]} ${activeYear})\n\n`;
+        answer += `**Buyer:** \`${matchedProduct.buyer}\` | **Pouch Mode:** \`${pouchType}\` | **Pack Size:** ${defaultPsKg ? `${defaultPsKg} kg` : '—'}\n\n`;
         answer += `| Metric | Quantity (Pouches) |\n`;
         answer += `| :--- | :--- |\n`;
-        answer += `| **Previous Month Balance** | ${prevBal.toLocaleString()} |\n`;
+        answer += `| **Opening / Carryover Balance** | ${prevBal.toLocaleString()} |\n`;
         answer += `| **Pouches (IN)** | **+${stockIn.toLocaleString()}** |\n`;
         answer += `| **Pouch Filled** | -${filledMonth.toLocaleString()} |\n`;
         answer += `| **Waste Pouches** | -${wasteMonth.toLocaleString()} |\n`;
         answer += `| 🟢 **Exclusive SKU Available Balance** | **${calculatedBalance.toLocaleString()} pouches** |\n`;
         if (univBal !== null) {
-          answer += `| 🌐 **Shared Universal Pool (${defaultPsKg} kg)** | **${Number(univBal).toLocaleString()} pouches** |\n`;
+          answer += `| 🌐 **Shared Universal Pool (${matchedUnivPool.name || `${defaultPsKg} kg`})** | **${Number(univBal).toLocaleString()} pouches** |\n`;
         }
-        answer += `\n💡 *View full shift history or manage Universal & Exclusive pouches in **[Pouch Inventory Ledger](/pouch)**.*`;
+        answer += `\n💡 *View full shift history or manage Universal & Exclusive pouches in **[Pouch Stock](/admin/Pouch)**.*`;
       } else {
-        const topProducts = allProducts.slice(0, 8);
-        answer = `### 📦 Live Pouch Balances (Exclusive SKUs & Universal Pools - Month ${currentMonth})\n\n`;
+        const scopedProducts = resolvedBuyer
+          ? allProducts.filter(p => String(p.buyer || '').toLowerCase() === resolvedBuyer.toLowerCase())
+          : allProducts;
+        const rankedProducts = scopedProducts
+          .map(p => {
+            const arr = getMonthPouchesForYear(p, activeYear);
+            const m = arr[currentMonth - 1] || {};
+            return { name: p.name, buyer: p.buyer, stock: Number(m.stock) || 0, prevBal: Number(m.prevBalance) || 0, remain: Number(m.remain) || 0 };
+          })
+          .sort((a, b) => b.remain - a.remain);
+
+        answer = `### 📦 Live Pouch Balances (${MONTH_NAMES[currentMonth - 1]} ${activeYear})\n\n`;
         if (universalPools.length > 0) {
-          answer += `#### 🌐 Shared Universal Pouch Pools (By Pack Size):\n`;
-          answer += `| Pack Size | Pool Label | Pouches (IN) | Current Available Balance |\n`;
-          answer += `| :---: | :--- | :---: | :---: |\n`;
+          answer += `#### 🌐 Shared Universal Pouch Pools:\n`;
+          answer += `| Pool Name | Pack Size | Opening | Pouches (IN) | **Available Balance** |\n`;
+          answer += `| :--- | :---: | :---: | :---: | :---: |\n`;
           universalPools.forEach(u => {
-            const m = u.pouches?.[currentMonth - 1] || {};
-            answer += `| **${u.packSizeKg} kg** (${Math.round(u.packSizeKg * 1000)}g) | ${u.label || 'Universal Pool'} | ${Number(m.stock || 0).toLocaleString()} | **${Number(m.remain || 0).toLocaleString()}** |\n`;
+            const arr = getMonthPouchesForYear(u, activeYear);
+            const m = arr[currentMonth - 1] || {};
+            const psKg = parsePackSizeKg(u.packSize);
+            answer += `| **${u.name || 'Universal Pool'}** | ${psKg ? `${psKg} kg` : u.packSize || '—'} | ${Number(m.prevBalance || 0).toLocaleString()} | ${Number(m.stock || 0).toLocaleString()} | **${Number(m.remain || 0).toLocaleString()}** |\n`;
           });
           answer += `\n`;
         }
 
-        answer += `#### 🏷️ Top Product Pouch Balances:\n`;
-        answer += `| Product Name | Buyer | Pouches (IN) | Current Balance |\n`;
-        answer += `| :--- | :--- | :---: | :---: |\n`;
-
-        topProducts.forEach(p => {
-          const m = p.pouches[currentMonth - 1] || {};
-          answer += `| **${p.name}** | ${p.buyer} | ${Number(m.stock || 0).toLocaleString()} | **${Number(m.remain || 0).toLocaleString()}** |\n`;
+        answer += `#### 🏷️ Product Pouch Balances${resolvedBuyer ? ` (${resolvedBuyer})` : ''}:\n`;
+        answer += `| Product Name | Buyer | Opening | Pouches (IN) | **Current Balance** |\n`;
+        answer += `| :--- | :--- | :---: | :---: | :---: |\n`;
+        rankedProducts.slice(0, 15).forEach(p => {
+          answer += `| **${p.name}** | ${p.buyer} | ${p.prevBal.toLocaleString()} | ${p.stock.toLocaleString()} | **${p.remain.toLocaleString()}** |\n`;
         });
-
-        answer += `\n*Ask about a specific product, or say **"Show PO Pouch Tracker"** to see progressive order deductions across repeated POs.*`;
+        answer += `\n*Ask about any specific product, or say **"Show PO Pouch Tracker"** for progressive order balances.*`;
       }
     }
 
-    // 6. EXPORT CONTAINER MANIFESTS
-    else if (
-      qLower.includes('container') ||
-      qLower.includes('manifest') ||
-      qLower.includes('export') ||
-      qLower.includes('domestic') ||
-      qLower.includes('shipment')
-    ) {
-      intent = 'CONTAINERS';
-      const containers = await Container.find({}).sort({ priority: 1 });
-
-      contextData = {
-        totalContainers: containers.length,
-        containers: containers.slice(0, 6)
-      };
-
-      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules);
-      if (geminiAns) {
-        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
-        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions });
-      }
-
-      answer = `### 🚢 Export & Domestic Container Manifests\n\n`;
-      answer += `Found **${containers.length}** active shipping container(s), sorted by priority:\n\n`;
-      answer += `| Priority | Container Name | Type | SKUs | Total Pouches |\n`;
-      answer += `| :---: | :--- | :---: | :---: | :---: |\n`;
-
-      containers.forEach(c => {
-        const totalP = (c.list || []).reduce((acc, it) => acc + (Number(it.pouch) || 0), 0);
-        answer += `| **#${c.priority || 1}** | **${c.name}** | \`${c.type || 'Export'}\` | ${c.list?.length || 0} SKUs | **${totalP.toLocaleString()}** |\n`;
-      });
-
-      answer += `\n💡 *View live packing progress and dispatch container quotas in **[Container Manifests](/container)**.*`;
-    }
-
-    // 7. RECIPES & BOM
-    else if (qLower.includes('recipe') || qLower.includes('bom') || qLower.includes('ingredient list')) {
-      intent = 'RECIPES';
-      const recipes = await Recipe.find({}).limit(10);
-
-      contextData = { totalRecipes: recipes.length, sample: recipes.slice(0, 5) };
-
-      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules);
-      if (geminiAns) {
-        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
-        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions });
-      }
-
-      answer = `### 📜 Recipe Master & Bill of Materials (BOM)\n\n`;
-      answer += `Currently managing **${recipes.length}** active product recipes.\n\n`;
-      answer += `| Product Name | Buyer | Nominal Yield | Cooked Batch Weight | Pack Size(s) |\n`;
-      answer += `| :--- | :--- | :---: | :---: | :--- |\n`;
-
-      recipes.slice(0, 8).forEach(r => {
-        const packSizes = r.packSizes && r.packSizes.length ? r.packSizes.join(', ') : `${r.packSize || 0.25} kg`;
-        answer += `| **${r.productName}** | ${r.buyerName} | ${r.nominalYield || 250} pouches | ${r.cookedBatchWeight || '—'} kg | ${packSizes} |\n`;
-      });
-
-      answer += `\n💡 *Inspect full ingredients, peeling loss factors, and pack sizes in **[Recipe Master](/recipe-master)**.*`;
-    }
-
-    // 8. GENERAL SYSTEM AGENT
+    // 6. UNIVERSAL CROSS-DATABASE DEEP SEARCH, INLINE MATH & SMART FALLBACK
     else {
-      intent = 'GENERAL';
-      const generalContext = {
+      const searchRes = await handleUniversalDeepSearch(q, allProducts, activeYear, timeframe, prefs);
+      intent = searchRes.intent;
+      contextData = {
+        ...searchRes.contextData,
+        activeYear,
         totalProducts: allProducts.length,
         learnedRulesCount: activeRules.length
       };
 
-      const geminiAns = await callGeminiIfAvailable(q, generalContext, activeRules);
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
       if (geminiAns) {
         const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
-        return res.status(200).json({ success: true, answer: geminiAns, intent, context: generalContext, suggestions });
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
       }
 
-      answer = `### 🤖 AGPL Factory Copilot\n\n`;
-      answer += `I am your self-improving factory operations assistant with live access to production databases (up to **4-decimal precision**).\n\n`;
-      answer += `You can ask questions or run live calculations anytime:\n\n`;
-      answer += `- 🍲 **Kitchen Issue by Yield / Batch**: *"Calculate kitchen issue for 150 kg yield of Rajma Masala"* or *"for 2.5 batches"*\n`;
-      answer += `- 📦 **PO Pouch Tracker & Progressive Balance**: *"Show PO Pouch Tracker"* (tracks running balances across repeated POs + Universal & Exclusive pouch pools)\n`;
-      answer += `- 🥫 **Unit Variants & Stock in Kg**: *"Show raw materials with unit variants (tins / kg)"*\n`;
-      answer += `- 📋 **Check Plans**: *"What's the production plan for tomorrow?"*\n`;
-      answer += `- 🌾 **Check Shortages**: *"Show low stock raw materials"*\n`;
-      answer += `- 🧠 **Teach / Correct**: *"Remember that pack size for X is Y"* or *"Keep decimals to 4 digits"*\n`;
+      if (searchRes.foundAnything && searchRes.answer) {
+        answer = searchRes.answer;
+      } else {
+        intent = 'GENERAL';
+        answer = `### 🤖 AGPL Factory Copilot — Full-Database Intelligence\n\n`;
+        answer += `I can search, cross-reference, and calculate across **every section** of AGPL ERP live:\n\n`;
+        answer += `- 🏭 **Executive & Shift Analytics**: *"Full factory summary this month"*, *"Monthly pack-size report for Dec"*, *"Compare Day vs Night shift"*, *"Top 5 produced products"*, *"Compare Utthishta vs Charcoal"*\n`;
+        answer += `- 🔍 **Batch, Pouch Match & FG Stock**: *"Trace batch AG26L01"*, *"Show pouch match mismatches"*, *"Show FG stock for Utthishta"*, *"Dispatched containers history"*\n`;
+        answer += `- 🍲 **Recipes, Costing & Slip Calculations**: *"Calculate ingredients for 5000 pouches of Creamy Alfredo Sauce"*, *"RM cost per pouch for Alfredo Sauce"*, *"How many batches using 180 kg cream?"*, *"Show ISS-121801"*\n`;
+        answer += `- ⚖️ **Kitchen Variance & Production Goals**: *"Show kitchen variance report"*, *"Production goals vs actual today"*, *"Yesterday's costing & labour per pouch"*\n`;
+        answer += `- 🧾 **Warehouse, GRNs, Vendors & Expiry**: *"Warehouse total stock value"*, *"Show GRN 101"*, *"Latest rate & active GRNs of cream"*, *"Show expiring raw materials"*, *"Incoming material orders"*\n`;
+        answer += `- 📦 **Pouch Stock & POs**: *"Show PO Pouch Tracker"*, *"For PO-55863 are there enough pouches and raw material?"*, *"Audit factory data for typos & variance"*\n`;
+      }
     }
 
     // Prepend learning acknowledgment if a rule was just recorded
@@ -3144,7 +3468,7 @@ exports.getQuickStats = async (req, res) => {
     const [todayBatches, lowStockRM, pendingContainers, productCount, activeLearnedRules] = await Promise.all([
       ProductionOrder.countDocuments({ productionDate: { $gte: today, $lt: tomorrow } }),
       RawMaterial.countDocuments({ $expr: { $lte: ['$currentStock', '$minSafetyStock'] } }),
-      Container.countDocuments({}),
+      Container.countDocuments({ status: { $ne: 'Dispatched' } }),
       Product.countDocuments({}),
       AiMemory.countDocuments({ active: true })
     ]);

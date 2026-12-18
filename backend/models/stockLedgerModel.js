@@ -21,6 +21,10 @@ const stockLedgerSchema = new mongoose.Schema(
             type: Number,
             required: true // Positive for additions (IN), negative for deductions (OUT)
         },
+        remainingQuantity: {
+            type: Number,
+            default: null // Tracked remaining qty for GRN batches
+        },
         balanceAfter: {
             type: Number,
             required: true

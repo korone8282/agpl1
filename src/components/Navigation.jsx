@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from "react-router-dom";
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import { setSection } from '../redux/Slices/dateSlice'
+import { canAccessModule } from '../utils/roles'
 import {
     ClipboardList,
     ChefHat,
@@ -30,6 +31,10 @@ export const Navigation = ({ className }) => {
 
   const navigate = useNavigate();
   const dispatch = useDispatch();
+  const { userinfo } = useSelector((state) => state.auth);
+  const visibleMenuItems = menuItems.filter((item) =>
+    canAccessModule(userinfo, item.path, item.section)
+  );
 
   useEffect(() => {
     const checkMobile = () => {
@@ -40,6 +45,8 @@ export const Navigation = ({ className }) => {
     window.addEventListener('resize', checkMobile);
     return () => window.removeEventListener('resize', checkMobile);
   }, []);
+
+  if (visibleMenuItems.length === 0) return null;
 
   return (
     <>
@@ -78,7 +85,7 @@ export const Navigation = ({ className }) => {
           </div>
 
           {
-            menuItems.map((item,i) => (
+            visibleMenuItems.map((item,i) => (
             <div 
               key={i}
                className="w-full flex items-center space-x-10 p-4 cursor-pointer hover:space-x-14 rounded-lg bg-white/5 hover:bg-white/10 transition-all group"

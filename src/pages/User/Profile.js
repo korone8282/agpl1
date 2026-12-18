@@ -6,6 +6,7 @@ import { useSelector } from 'react-redux';
 import Loader from '../../components/Loader';
 import { User, Mail, Calendar, Edit3, Shield, Info } from 'lucide-react';
 import PageTransition from '../PageTransition';
+import { isViewerUser, getRoleMeta } from '../../utils/roles';
 
 const Profile = () => {
   const [user, setUser] = useState({});
@@ -13,6 +14,8 @@ const Profile = () => {
   const [loading, setLoading] = useState(true);
   const { id } = useParams();
   const navigate = useNavigate();
+  const isViewer = isViewerUser(userinfo);
+  const roleMeta = getRoleMeta(user?.role || user?.isAdmin ? user : userinfo);
 
   useEffect(() => {
     const profileFetcher = async () => {
@@ -56,14 +59,16 @@ const Profile = () => {
               </h1>
             </div>
 
-            <button
-              type="button"
-              onClick={() => navigate(`/admin/updateProfile/${userinfo?._id || userinfo?.id || id}`)}
-              className="px-5 py-2.5 rounded-xl bg-primary hover:bg-amber-400 text-black font-bold text-xs shadow-lg shadow-primary/20 transition-all cursor-pointer flex items-center gap-2 w-fit"
-            >
-              <Edit3 className="w-4 h-4" />
-              Edit Profile
-            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() => navigate(`/admin/updateProfile/${userinfo?._id || userinfo?.id || id}`)}
+                className="px-5 py-2.5 rounded-xl bg-primary hover:bg-amber-400 text-black font-bold text-xs shadow-lg shadow-primary/20 transition-all cursor-pointer flex items-center gap-2 w-fit"
+              >
+                <Edit3 className="w-4 h-4" />
+                Edit Profile
+              </button>
+            )}
           </div>
 
           {loading ? (
@@ -86,8 +91,8 @@ const Profile = () => {
                 <div className="text-center sm:text-left space-y-1.5 flex-1">
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                     <h2 className="text-xl sm:text-2xl font-bold text-white">{user?.fname || 'N/A'}</h2>
-                    <span className="px-2.5 py-0.5 rounded-full text-[12px] font-mono font-semibold uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 w-fit mx-auto sm:mx-0">
-                      Verified User
+                    <span className={`px-2.5 py-0.5 rounded-full text-[12px] font-mono font-semibold border w-fit mx-auto sm:mx-0 ${roleMeta.badgeClass}`}>
+                      {roleMeta.label}
                     </span>
                   </div>
                   <p className="text-sm text-zinc-400 flex items-center justify-center sm:justify-start gap-2">

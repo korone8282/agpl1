@@ -11,6 +11,7 @@ import { BASE_URL, DATA_URL } from '../redux/Utils/constants';
 import { apiConnector } from '../redux/Utils/apiConnector';
 import { setYear } from '../redux/Slices/dateSlice';
 import { toast } from 'react-toastify';
+import { canSwitchYear, getRoleMeta } from '../utils/roles';
 
 const Header = () => {
 
@@ -30,7 +31,8 @@ const Header = () => {
 
   const {userinfo} = useSelector(state=>state.auth);
   const activeYear = useSelector(state => state.data?.year) || 2026;
-  const isAdmin = Boolean(userinfo?.isAdmin);
+  const isAdmin = canSwitchYear(userinfo);
+  const userRoleMeta = getRoleMeta(userinfo);
 
   useEffect(() => {
     let cancelled = false;
@@ -201,11 +203,17 @@ const Header = () => {
               <div>
                 {userinfo ? (
                   <div className="flex items-center space-x-3 sm:space-x-4">
-                    <div className="hidden sm:flex items-center gap-2 px-3.5 py-1.5 bg-white/5 border border-white/10 rounded-xl text-zinc-200 font-medium text-sm">
+                    <div
+                      title={`${userRoleMeta.label}: ${userRoleMeta.description}`}
+                      className="hidden sm:flex items-center gap-2 px-3.5 py-1.5 bg-white/5 border border-white/10 rounded-xl text-zinc-200 font-medium text-sm"
+                    >
                       <div className="w-6 h-6 rounded-lg bg-primary/20 border border-primary/30 text-primary text-xs font-bold flex items-center justify-center uppercase">
                         {userinfo?.fname?.charAt(0) || "U"}
                       </div>
                       <span>{userinfo?.fname}</span>
+                      <span className={`hidden lg:inline-flex px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${userRoleMeta.badgeClass}`}>
+                        {userRoleMeta.label}
+                      </span>
                     </div>
 
                     <button

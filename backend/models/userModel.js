@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { SCHEMA_ALLOWED_ROLES } = require('../utils/roles');
 
 const userSchema = new mongoose.Schema({
     fname:{
@@ -28,6 +29,11 @@ const userSchema = new mongoose.Schema({
     },
     about:{
         type:String,
+    },
+    role:{
+        type: String,
+        enum: SCHEMA_ALLOWED_ROLES,
+        default: 'Executive',
     },
     isAdmin:{
         type:Boolean,

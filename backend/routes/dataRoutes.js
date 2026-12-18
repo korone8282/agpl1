@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const {authorization, authAdmin} = require('../middlewares/authorization');
+const {authorization, authorizeRoles} = require('../middlewares/authorization');
 const { createData,
         deleteData,
         readData, 
@@ -17,14 +17,14 @@ const { createData,
         getFGStock } = require('../controllers/dailyData');
 
 router.get("/app-year", getAppYear);
-router.put("/app-year", authorization, authAdmin, updateAppYear);
+router.put("/app-year", authorization, authorizeRoles('Admin', 'Manager'), updateAppYear);
 router.get("/fg-stock", getFGStock);
 router.get("/pouch-match/suggestions", getPouchMatchBatchSuggestions);
 router.post("/pouch-match", getPouchMatch);
 router.post("/:string/:dayTime",createData);
 router.get("/List/:month",readMonthlyData); 
 router.route("/:date/:month").get(readData);
-router.route("/:id").delete(authorization,authAdmin,deleteData);
+router.route("/:id").delete(authorization,authorizeRoles('Admin', 'Manager', 'Executive'),deleteData);
 router.put("/List",readBuyerData);
 router.put("/DvN",readDvN); 
 router.put("/KvF",readKvF); 

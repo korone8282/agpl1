@@ -79,6 +79,7 @@ const SlipIssue = () => {
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
   const printMenuRef = useRef(null);
   const downloadMenuRef = useRef(null);
+  const batchInputRef = useRef(null);
 
   const isDownloading = downloadingKR || downloadingSS;
 
@@ -611,7 +612,7 @@ const SlipIssue = () => {
   const slipControls = (
     <div>
       <label className="block text-xs font-medium text-gray-300 mb-1">
-        Slip No. &amp; Batch
+        Slip No. &amp; Batch Code <span className="text-rose-400">*</span>
       </label>
       <div className="flex items-center gap-1.5">
         <div className="relative flex-1 min-w-0">
@@ -629,13 +630,17 @@ const SlipIssue = () => {
         <div className="relative flex-1 min-w-0">
           <Hash className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
+            ref={batchInputRef}
             type="text"
-            placeholder={buildAgBatchCode(issueDate)}
+            required
+            placeholder={`${buildAgBatchCode(issueDate)} *`}
             value={batchNo}
             onChange={(e) => setBatchNo(e.target.value)}
             onDoubleClick={() => setBatchNo(buildAgBatchCode(issueDate))}
-            className="w-full h-[38px] bg-black border border-white/10 rounded-xl pl-8 pr-2 text-xs text-white font-mono uppercase placeholder-zinc-600 focus:outline-none focus:border-primary"
-            title={`Optional Batch No. (Double-click for ${buildAgBatchCode(issueDate)})`}
+            className={`w-full h-[38px] bg-black border rounded-xl pl-8 pr-2 text-xs text-white font-mono uppercase placeholder-zinc-600 focus:outline-none focus:border-primary ${
+              !batchNo.trim() ? 'border-amber-500/40' : 'border-white/10'
+            }`}
+            title={`Batch Code is required for Confirm Issue (Double-click for ${buildAgBatchCode(issueDate)})`}
           />
         </div>
 
@@ -781,6 +786,9 @@ const SlipIssue = () => {
           embedded
           onSlipContextChange={handleSlipContextChange}
           slipControls={slipControls}
+          batchCode={batchNo}
+          onBatchCodeReset={() => setBatchNo('')}
+          onRequireBatchFocus={() => batchInputRef.current?.focus()}
         />
       </div>
     </div>

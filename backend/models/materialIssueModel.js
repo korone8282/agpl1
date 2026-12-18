@@ -50,9 +50,19 @@ const materialIssueItemSchema = new mongoose.Schema({
         {
             ledgerId: { type: mongoose.Schema.Types.ObjectId, ref: 'StockLedger' },
             lotNumber: { type: String, default: '' },
+            grnNumber: { type: String, default: '' },
             quantity: { type: Number, required: true },
             rate: { type: Number, default: 0 },
             expiryDate: { type: Date }
+        }
+    ],
+    grnAllocations: [
+        {
+            grnLedgerId: { type: mongoose.Schema.Types.ObjectId, ref: 'StockLedger' },
+            grnNumber: { type: String, default: '' },
+            lotNumber: { type: String, default: '' },
+            quantity: { type: Number, required: true },
+            rate: { type: Number, default: 0 }
         }
     ],
     varianceQty: {
@@ -90,6 +100,12 @@ const materialIssueSchema = new mongoose.Schema(
             type: String,
             default: '',
             trim: true
+        },
+        batchCode: {
+            type: String,
+            default: '',
+            trim: true,
+            uppercase: true
         },
         totalIssuedKg: {
             type: Number,
