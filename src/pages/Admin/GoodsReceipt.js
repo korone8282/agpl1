@@ -457,30 +457,30 @@ const GoodsReceipt = () => {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
           <div>
             <div className="flex items-center gap-3">
-              <Truck className="w-8 h-8 text-primary" />
-              <h1 className="text-3xl font-bold tracking-tight">Goods Receipt Note (GRN) Inward Entry</h1>
+              <Truck className="w-7 h-7 sm:w-8 sm:h-8 text-primary shrink-0" />
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Goods Receipt (GRN)</h1>
             </div>
-            <p className="text-gray-400 text-sm mt-1">
-              Log incoming raw material shipments with vendor rates, lot tracking, and expiry dates
+            <p className="text-gray-400 text-xs sm:text-sm mt-1">
+              Record incoming materials and purchase prices.
             </p>
           </div>
         </div>
 
         {/* GRN Creation Form Card */}
-        <div className="relative z-30 bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
+        <div className="relative z-30 bg-secondary/15 border border-white/10 rounded-2xl p-4 sm:p-6 lg:p-8 mb-10 backdrop-blur-sm">
           <div className="flex items-center gap-2 mb-6 border-b border-white/10 pb-4">
             <FileText className="w-5 h-5 text-primary" />
-            <h2 className="text-lg font-bold text-white">Record New Material Inward (GRN)</h2>
+            <h2 className="text-base sm:text-lg font-bold text-white">New Inward Entry</h2>
           </div>
 
           <form onSubmit={handleSubmitGRN} className="space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="block text-xs font-medium text-gray-300 mb-1">GRN Number *</label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. GRN-101"
+                  placeholder="GRN No."
                   value={grnForm.grnNumber}
                   onChange={(e) => setGrnForm({ ...grnForm, grnNumber: e.target.value })}
                   className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
@@ -488,10 +488,10 @@ const GoodsReceipt = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">Vendor Invoice Number</label>
+                <label className="block text-xs font-medium text-gray-300 mb-1">Invoice Number</label>
                 <input
                   type="text"
-                  placeholder="e.g. INV-8921"
+                  placeholder="Invoice No."
                   value={grnForm.vendorInvoiceNumber}
                   onChange={(e) => setGrnForm({ ...grnForm, vendorInvoiceNumber: e.target.value })}
                   className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
@@ -499,11 +499,11 @@ const GoodsReceipt = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">Vendor / Supplier Name *</label>
+                <label className="block text-xs font-medium text-gray-300 mb-1">Vendor *</label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Local Mandi / Amul / Tata"
+                  placeholder="Vendor name"
                   value={grnForm.vendorName}
                   onChange={(e) => setGrnForm({ ...grnForm, vendorName: e.target.value })}
                   className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
@@ -511,7 +511,7 @@ const GoodsReceipt = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">Received Date *</label>
+                <label className="block text-xs font-medium text-gray-300 mb-1">Date *</label>
                 <input
                   type="date"
                   required
@@ -633,7 +633,7 @@ const GoodsReceipt = () => {
                             <input
                               type="text"
                               autoComplete="off"
-                              placeholder="Search raw material..."
+                              placeholder="Search material..."
                               value={row.materialSearch ?? (selectedMat?.name || '')}
                               onFocus={() => {
                                 setOpenMatRowIdx(idx);
@@ -903,16 +903,16 @@ const GoodsReceipt = () => {
             <div>
               <h2 className="text-lg font-bold text-white flex items-center gap-2">
                 <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                Recent Inward Shipments (GRN Audit Trail)
+                GRN History
               </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative min-w-[220px] sm:min-w-[260px]">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:flex-initial w-full sm:w-[240px] min-w-0">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
                   type="text"
-                  placeholder="Search GRN, material, lot, vendor..."
+                  placeholder="Search..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="w-full bg-black/60 border border-white/15 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-emerald-400 transition-colors"
@@ -922,15 +922,15 @@ const GoodsReceipt = () => {
                 type="date"
                 value={filterStartDate}
                 onChange={(e) => setFilterStartDate(e.target.value)}
-                title="From Date"
-                className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-400"
+                title="From"
+                className="flex-1 sm:flex-initial min-w-0 bg-black/60 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-400"
               />
               <input
                 type="date"
                 value={filterEndDate}
                 onChange={(e) => setFilterEndDate(e.target.value)}
-                title="To Date"
-                className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-400"
+                title="To"
+                className="flex-1 sm:flex-initial min-w-0 bg-black/60 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-400"
               />
               {hasActiveHistoryFilter && (
                 <button
@@ -954,13 +954,11 @@ const GoodsReceipt = () => {
             </div>
           ) : ledgerEntries.length === 0 ? (
             <div className="bg-secondary/10 border border-white/10 rounded-2xl p-8 text-center text-gray-400 text-sm">
-              No recent GRN receipts logged yet.
+              No GRN records found.
             </div>
           ) : filteredEntries.length === 0 ? (
             <div className="bg-secondary/10 border border-white/10 rounded-2xl p-8 text-center text-gray-400 text-sm">
-              {hasActiveHistoryFilter
-                ? 'No inward shipments found matching active search / date filters.'
-                : 'No GRN inward shipments in the last 5 days. Use the search bar or date filters to view older records.'}
+              No GRN records found.
               {hasActiveHistoryFilter && (
                 <button
                   type="button"

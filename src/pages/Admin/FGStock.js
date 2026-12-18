@@ -277,7 +277,7 @@ const FGStock = () => {
                 FG Stock
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-                Batch-wise FG reconciliation for dispatched containers — Pouch Filled, Pouch Dispatched, Pouch Leaked (Leaked + X-Ray), and Remaining Stock.
+                Finished goods stock for dispatched containers.
               </p>
             </div>
 
@@ -300,7 +300,7 @@ const FGStock = () => {
               {/* Batch Code Search Bar with Suggestions */}
               <div ref={searchBoxRef} className="relative sm:col-span-2 lg:col-span-2">
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
-                  Search Batch Code
+                  Batch Code
                 </label>
                 <div className="relative flex items-center">
                   <Search className="w-4 h-4 text-zinc-500 absolute left-3 pointer-events-none" />
@@ -341,7 +341,7 @@ const FGStock = () => {
                         setHighlightIdx(-1);
                       }
                     }}
-                    placeholder="Type batch code (e.g. AG26L01)..."
+                    placeholder="Search batch..."
                     className="w-full h-[38px] bg-black border border-white/15 rounded-xl pl-9 pr-8 text-xs sm:text-sm font-mono text-white placeholder-zinc-600 focus:outline-none focus:border-primary"
                   />
                   {batchQuery && (
@@ -419,7 +419,7 @@ const FGStock = () => {
               {/* Buyer Filter */}
               <div>
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
-                  Buyer Filter
+                  Buyer
                 </label>
                 <select
                   value={selectedBuyer}
@@ -429,7 +429,7 @@ const FGStock = () => {
                   }}
                   className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-primary"
                 >
-                  <option value="">All Buyers ({buyers.length})</option>
+                  <option value="">All Buyers</option>
                   {buyers.map((b) => (
                     <option key={b} value={b}>
                       {b}
@@ -441,14 +441,14 @@ const FGStock = () => {
               {/* Product Filter */}
               <div>
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
-                  Product Filter
+                  Product
                 </label>
                 <select
                   value={selectedProduct}
                   onChange={(e) => setSelectedProduct(e.target.value)}
                   className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-primary"
                 >
-                  <option value="">All Products ({products.length})</option>
+                  <option value="">All Products</option>
                   {products.map((p) => (
                     <option key={p} value={p}>
                       {p}
@@ -486,9 +486,9 @@ const FGStock = () => {
                 ))}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-2 bg-black border border-white/15 px-3 py-1 rounded-xl">
-                  <span className="text-[11px] text-zinc-500 font-mono uppercase">From:</span>
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="flex items-center gap-2 bg-black border border-white/15 px-3 py-1 rounded-xl flex-1 sm:flex-initial min-w-0">
+                  <span className="text-[11px] text-zinc-500 font-mono uppercase shrink-0">From:</span>
                   <input
                     type="date"
                     value={startDate}
@@ -496,12 +496,12 @@ const FGStock = () => {
                       setStartDate(e.target.value);
                       setTimelinePreset(e.target.value || endDate ? 'CUSTOM' : 'ALL');
                     }}
-                    className="bg-transparent border-0 text-white text-xs font-mono focus:outline-none cursor-pointer"
+                    className="w-full bg-transparent border-0 text-white text-xs font-mono focus:outline-none cursor-pointer"
                   />
                 </div>
 
-                <div className="flex items-center gap-2 bg-black border border-white/15 px-3 py-1 rounded-xl">
-                  <span className="text-[11px] text-zinc-500 font-mono uppercase">To:</span>
+                <div className="flex items-center gap-2 bg-black border border-white/15 px-3 py-1 rounded-xl flex-1 sm:flex-initial min-w-0">
+                  <span className="text-[11px] text-zinc-500 font-mono uppercase shrink-0">To:</span>
                   <input
                     type="date"
                     value={endDate}
@@ -509,7 +509,7 @@ const FGStock = () => {
                       setEndDate(e.target.value);
                       setTimelinePreset(startDate || e.target.value ? 'CUSTOM' : 'ALL');
                     }}
-                    className="bg-transparent border-0 text-white text-xs font-mono focus:outline-none cursor-pointer"
+                    className="w-full bg-transparent border-0 text-white text-xs font-mono focus:outline-none cursor-pointer"
                   />
                 </div>
 

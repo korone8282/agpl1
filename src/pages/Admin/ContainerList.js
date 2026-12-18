@@ -309,17 +309,17 @@ const ContainerList = () => {
                   Container Manifests
                 </h1>
                 <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-                  Track multi-SKU filling progress and final packing completion against planned container pouch quotas.
+                  Container manifests and dispatch progress.
                 </p>
               </div>
 
               {/* Filter Tabs & Dispatched History Icon */}
-              <div className="flex items-center gap-2.5 self-start md:self-auto">
-                <div className="flex items-center gap-2 bg-[#0d0d0d] p-1.5 rounded-xl border border-white/10">
+              <div className="flex items-center justify-between sm:justify-end gap-2 w-full md:w-auto">
+                <div className="flex items-center gap-1 sm:gap-2 bg-[#0d0d0d] p-1 sm:p-1.5 rounded-xl border border-white/10 overflow-x-auto">
                   <button
                     type="button"
                     onClick={() => setTypeFilter("All")}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                       typeFilter === "All"
                         ? "bg-white/20 text-white font-bold shadow"
                         : "text-zinc-400 hover:text-white"
@@ -330,7 +330,7 @@ const ContainerList = () => {
                   <button
                     type="button"
                     onClick={() => setTypeFilter("Export")}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                       typeFilter === "Export"
                         ? "bg-primary text-black font-bold shadow"
                         : "text-zinc-400 hover:text-white"
@@ -341,7 +341,7 @@ const ContainerList = () => {
                   <button
                     type="button"
                     onClick={() => setTypeFilter("Domestic")}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                       typeFilter === "Domestic"
                         ? "bg-cyan-400 text-black font-bold shadow"
                         : "text-zinc-400 hover:text-white"
@@ -352,7 +352,7 @@ const ContainerList = () => {
                 </div>
 
                 {/* Dispatched Container History Icon + Popover */}
-                <div ref={historyPopoverRef} className="relative">
+                <div ref={historyPopoverRef} className="relative shrink-0">
                   <button
                     type="button"
                     onClick={handleToggleHistory}
@@ -361,135 +361,143 @@ const ContainerList = () => {
                         ? "bg-primary text-black border-primary shadow-lg shadow-primary/20"
                         : "bg-[#0d0d0d] hover:bg-white/10 border-white/10 hover:border-primary/40 text-zinc-300 hover:text-primary"
                     }`}
-                    title="Dispatched Container History"
+                    title="Dispatched History"
                   >
                     <History className="w-4 h-4" />
                   </button>
 
                   {showHistoryPopover && (
-                    <div className="absolute right-0 mt-2 w-[94vw] sm:w-[660px] max-h-[75vh] flex flex-col z-50 bg-[#111115] border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
-                      <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-[#16161b]">
-                        <div className="flex items-center gap-2">
-                          <History className="w-4 h-4 text-primary" />
-                          <span className="text-xs font-bold text-white uppercase tracking-wider">
-                            Dispatched Containers History
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-primary/15 text-primary border border-primary/30">
-                            {filteredHistory.length}
-                          </span>
+                    <>
+                      <div
+                        onClick={() => {
+                          setShowHistoryPopover(false);
+                          setDeleteConfirm(null);
+                        }}
+                        className="fixed inset-0 bg-black/70 z-40 sm:hidden"
+                      />
+                      <div className="fixed inset-x-3 top-20 bottom-4 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-[660px] sm:max-w-[calc(100vw-2rem)] sm:max-h-[75vh] flex flex-col z-50 bg-[#111115] border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
+                        <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-[#16161b] shrink-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <History className="w-4 h-4 text-primary shrink-0" />
+                            <span className="text-xs font-bold text-white uppercase tracking-wider truncate">
+                              Dispatched History
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-primary/15 text-primary border border-primary/30 shrink-0">
+                              {filteredHistory.length}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowHistoryPopover(false);
+                              setDeleteConfirm(null);
+                            }}
+                            className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHistoryPopover(false);
-                            setDeleteConfirm(null);
-                          }}
-                          className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
 
-                      {/* History Search & Filters */}
-                      <div className="px-3.5 py-2.5 bg-[#0d0d11] border-b border-white/10 space-y-2">
-                        <div className="flex items-center gap-2">
-                          <div className="relative flex-1">
-                            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                            <input
-                              type="text"
-                              value={historySearch}
-                              onChange={(e) => setHistorySearch(e.target.value)}
-                              placeholder="Search container..."
-                              className="w-full h-[32px] bg-black border border-white/15 rounded-lg pl-8 pr-7 text-xs font-mono text-white placeholder-zinc-600 focus:outline-none focus:border-primary"
-                            />
-                            {historySearch && (
+                        {/* History Search & Filters */}
+                        <div className="px-3.5 py-2.5 bg-[#0d0d11] border-b border-white/10 space-y-2 shrink-0">
+                          <div className="flex items-center gap-2">
+                            <div className="relative flex-1 min-w-0">
+                              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={historySearch}
+                                onChange={(e) => setHistorySearch(e.target.value)}
+                                placeholder="Search..."
+                                className="w-full h-[34px] bg-black border border-white/15 rounded-lg pl-8 pr-7 text-xs font-mono text-white placeholder-zinc-600 focus:outline-none focus:border-primary"
+                              />
+                              {historySearch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setHistorySearch('')}
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+                                  title="Clear"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                            {hasHistoryFilters && (
                               <button
                                 type="button"
-                                onClick={() => setHistorySearch('')}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
-                                title="Clear search"
+                                onClick={handleClearHistoryFilters}
+                                className="h-[34px] px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-[11px] font-semibold transition-colors shrink-0"
                               >
-                                <X className="w-3 h-3" />
+                                Clear
                               </button>
                             )}
                           </div>
-                          {hasHistoryFilters && (
-                            <button
-                              type="button"
-                              onClick={handleClearHistoryFilters}
-                              className="h-[32px] px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-[11px] font-semibold transition-colors shrink-0"
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <select
+                              value={historyMonth}
+                              onChange={(e) => setHistoryMonth(e.target.value)}
+                              className="w-full h-[34px] bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
                             >
-                              Clear
-                            </button>
-                          )}
+                              <option value="">All Months</option>
+                              {MONTH_OPTIONS.map((m) => (
+                                <option key={m.value} value={m.value}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={historyBuyer}
+                              onChange={(e) => {
+                                setHistoryBuyer(e.target.value);
+                                setHistoryProduct('');
+                              }}
+                              className="w-full h-[34px] bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
+                            >
+                              <option value="">All Buyers</option>
+                              {historyBuyers.map((b) => (
+                                <option key={b} value={b}>
+                                  {b}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={historyProduct}
+                              onChange={(e) => setHistoryProduct(e.target.value)}
+                              className="w-full h-[34px] bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
+                            >
+                              <option value="">All Products</option>
+                              {historyProducts.map((p) => (
+                                <option key={p} value={p}>
+                                  {p}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <select
-                            value={historyMonth}
-                            onChange={(e) => setHistoryMonth(e.target.value)}
-                            className="h-[32px] bg-black border border-white/15 rounded-lg px-2.5 text-[11px] text-white focus:outline-none focus:border-primary"
-                          >
-                            <option value="">All Months</option>
-                            {MONTH_OPTIONS.map((m) => (
-                              <option key={m.value} value={m.value}>
-                                {m.label}
-                              </option>
-                            ))}
-                          </select>
-
-                          <select
-                            value={historyBuyer}
-                            onChange={(e) => {
-                              setHistoryBuyer(e.target.value);
-                              setHistoryProduct('');
-                            }}
-                            className="h-[32px] bg-black border border-white/15 rounded-lg px-2.5 text-[11px] text-white focus:outline-none focus:border-primary"
-                          >
-                            <option value="">All Buyers</option>
-                            {historyBuyers.map((b) => (
-                              <option key={b} value={b}>
-                                {b}
-                              </option>
-                            ))}
-                          </select>
-
-                          <select
-                            value={historyProduct}
-                            onChange={(e) => setHistoryProduct(e.target.value)}
-                            className="h-[32px] bg-black border border-white/15 rounded-lg px-2.5 text-[11px] text-white focus:outline-none focus:border-primary"
-                          >
-                            <option value="">All Products</option>
-                            {historyProducts.map((p) => (
-                              <option key={p} value={p}>
-                                {p}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="overflow-y-auto flex-1">
-                        {loadingHistory ? (
-                          <div className="py-10 flex justify-center">
-                            <Loader />
-                          </div>
-                        ) : filteredHistory.length === 0 ? (
-                          <div className="py-10 px-4 text-center text-xs text-zinc-500 font-mono">
-                            No dispatched containers found.
-                          </div>
-                        ) : (
-                          <table className="w-full text-left border-collapse text-xs">
-                            <thead className="sticky top-0 bg-[#141418] border-b border-white/10 text-zinc-400 font-mono text-[11px] uppercase">
-                              <tr>
-                                <th className="py-2.5 px-3 w-12">S.No</th>
-                                <th className="py-2.5 px-3">Container Name</th>
-                                <th className="py-2.5 px-3">Container Type</th>
-                                <th className="py-2.5 px-3 text-right">Dispatch Date</th>
-                                <th className="py-2.5 px-2 w-10 text-center"></th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-white/5">
+                        <div className="overflow-y-auto overflow-x-auto flex-1">
+                          {loadingHistory ? (
+                            <div className="py-10 flex justify-center">
+                              <Loader />
+                            </div>
+                          ) : filteredHistory.length === 0 ? (
+                            <div className="py-10 px-4 text-center text-xs text-zinc-500 font-mono">
+                              No dispatched containers found.
+                            </div>
+                          ) : (
+                            <table className="w-full min-w-[440px] text-left border-collapse text-xs">
+                              <thead className="sticky top-0 bg-[#141418] border-b border-white/10 text-zinc-400 font-mono text-[11px] uppercase">
+                                <tr>
+                                  <th className="py-2.5 px-3 w-12">S.No</th>
+                                  <th className="py-2.5 px-3">Container</th>
+                                  <th className="py-2.5 px-3">Type</th>
+                                  <th className="py-2.5 px-3 text-right">Date</th>
+                                  <th className="py-2.5 px-2 w-10 text-center"></th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-white/5">
                               {filteredHistory.map((item, idx) => {
                                 const isExp = expandedHistoryId === item._id;
                                 const sortedList = (item.list || [])
@@ -600,6 +608,7 @@ const ContainerList = () => {
                         )}
                       </div>
                     </div>
+                    </>
                   )}
 
                   {/* Per-Row Delete Confirmation Popover */}

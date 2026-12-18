@@ -2587,16 +2587,16 @@ const MaterialIssue = ({
               <div>
                 <h2 className="text-lg font-bold text-white flex items-center gap-2">
                   <History className="w-5 h-5 text-primary" />
-                  Kitchen Store Material Issue History
+                  Issue History
                 </h2>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="relative min-w-[220px] sm:min-w-[260px]">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:flex-initial w-full sm:w-[240px] min-w-0">
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                   <input
                     type="text"
-                    placeholder="Search issue no, recipe, material, GRN..."
+                    placeholder="Search..."
                     value={historySearch}
                     onChange={(e) => setHistorySearch(e.target.value)}
                     className="w-full bg-black/60 border border-white/15 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-primary transition-colors"
@@ -2606,15 +2606,15 @@ const MaterialIssue = ({
                   type="date"
                   value={historyStartDate}
                   onChange={(e) => setHistoryStartDate(e.target.value)}
-                  title="From Date"
-                  className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-primary"
+                  title="From"
+                  className="flex-1 sm:flex-initial min-w-0 bg-black/60 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-primary"
                 />
                 <input
                   type="date"
                   value={historyEndDate}
                   onChange={(e) => setHistoryEndDate(e.target.value)}
-                  title="To Date"
-                  className="bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-primary"
+                  title="To"
+                  className="flex-1 sm:flex-initial min-w-0 bg-black/60 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-primary"
                 />
                 {hasHistoryFilter && (
                   <button

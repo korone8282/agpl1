@@ -151,15 +151,15 @@ const Header = () => {
 
   return (
         <>
-        <header className="w-full px-4 sm:px-8 py-3.5 bg-black/90 backdrop-blur-xl border-b border-white/10 sticky top-0 z-50">
-          <div className="flex flex-col sm:flex-row gap-4 items-center justify-between max-w-full">
-            <div className="flex items-center space-x-4 cursor-pointer group" onClick={() => navigate("/")}>
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center font-black text-black text-lg shadow-lg shadow-amber-500/20 group-hover:scale-105 transition-transform">
+        <header className="w-full px-3 sm:px-8 py-2.5 sm:py-3.5 bg-black/90 backdrop-blur-xl border-b border-white/10 sticky top-0 z-50">
+          <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-4 items-center justify-between max-w-full">
+            <div className="flex items-center space-x-3 sm:space-x-4 cursor-pointer group min-w-0 max-w-full" onClick={() => navigate("/")}>
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center font-black text-black text-base sm:text-lg shadow-lg shadow-amber-500/20 group-hover:scale-105 transition-transform shrink-0">
                 AG
               </div>
-              <div className="flex flex-col">
+              <div className="flex flex-col min-w-0">
                 <div className="flex items-center gap-2">
-                  <h1 className="text-white font-bold tracking-wide text-base sm:text-lg group-hover:text-primary transition-colors">
+                  <h1 className="text-white font-bold tracking-wide text-sm sm:text-lg truncate group-hover:text-primary transition-colors">
                     Aliments Global Private Limited
                   </h1>
                   <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[12px] font-semibold uppercase tracking-wider bg-primary/10 text-primary border border-primary/20">

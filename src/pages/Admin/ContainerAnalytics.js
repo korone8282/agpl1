@@ -895,7 +895,7 @@ const ContainerAnalytics = () => {
                 Container Analytics
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-                Dispatched container production, wastage, and RM cost overview.
+                Dispatched container metrics and comparisons.
               </p>
             </div>
 
@@ -918,7 +918,7 @@ const ContainerAnalytics = () => {
               {/* Search Bar with Suggestions */}
               <div ref={searchBoxRef} className="relative sm:col-span-2 lg:col-span-2">
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
-                  Search Container / Batch
+                  Search
                 </label>
                 <div className="relative flex items-center">
                   <Search className="w-4 h-4 text-zinc-500 absolute left-3 pointer-events-none" />
@@ -959,7 +959,7 @@ const ContainerAnalytics = () => {
                         setHighlightIdx(-1);
                       }
                     }}
-                    placeholder="Search container or batch..."
+                    placeholder="Search..."
                     className="w-full h-[38px] bg-black border border-white/15 rounded-xl pl-9 pr-8 text-xs sm:text-sm font-mono text-white placeholder-zinc-600 focus:outline-none focus:border-primary"
                   />
                   {searchQuery && (
@@ -1029,7 +1029,7 @@ const ContainerAnalytics = () => {
               <div>
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1 flex items-center gap-1">
                   <Calendar className="w-3 h-3 text-primary" />
-                  Month Filter
+                  Month
                 </label>
                 <select
                   value={selectedMonth}
@@ -1048,7 +1048,7 @@ const ContainerAnalytics = () => {
               {/* Buyer Filter */}
               <div>
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
-                  Buyer Filter
+                  Buyer
                 </label>
                 <select
                   value={selectedBuyer}
@@ -1058,7 +1058,7 @@ const ContainerAnalytics = () => {
                   }}
                   className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-primary"
                 >
-                  <option value="">All Buyers ({buyers.length})</option>
+                  <option value="">All Buyers</option>
                   {buyers.map((b) => (
                     <option key={b} value={b}>
                       {b}
@@ -1070,14 +1070,14 @@ const ContainerAnalytics = () => {
               {/* Product Filter */}
               <div>
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
-                  Product Filter
+                  Product
                 </label>
                 <select
                   value={selectedProduct}
                   onChange={(e) => setSelectedProduct(e.target.value)}
                   className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-primary"
                 >
-                  <option value="">All Products ({products.length})</option>
+                  <option value="">All Products</option>
                   {products.map((p) => (
                     <option key={p} value={p}>
                       {p}
@@ -1170,9 +1170,7 @@ const ContainerAnalytics = () => {
               <ContainerIcon className="w-10 h-10 text-zinc-600 mx-auto mb-2" />
               <p className="text-base font-bold text-zinc-300">No Dispatched Containers Found</p>
               <p className="text-xs text-zinc-500">
-                {hasActiveFilters
-                  ? 'No dispatched containers match your active search or filters.'
-                  : 'No containers were dispatched in the last 10 days. Use the search bar or month/buyer/product filters to view older dispatched containers.'}
+                No dispatched containers found.
               </p>
             </div>
           ) : (

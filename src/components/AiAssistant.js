@@ -299,7 +299,7 @@ export const AiAssistant = ({ isOpen, onClose }) => {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: -8, scale: 0.98 }}
       transition={{ duration: 0.15 }}
-      className="fixed top-16 sm:top-20 right-2 sm:right-6 z-50 w-[calc(100vw-1rem)] sm:w-[480px] max-w-[96vw] h-[min(600px,calc(100vh-6rem))] flex flex-col bg-[#0b0b0e] border border-white/15 rounded-3xl shadow-2xl overflow-hidden backdrop-blur-2xl text-white"
+      className="fixed inset-x-2 top-16 bottom-2 sm:inset-x-auto sm:bottom-auto sm:top-20 sm:right-6 z-50 sm:w-[480px] sm:max-w-[96vw] sm:h-[min(600px,calc(100vh-6rem))] flex flex-col bg-[#0b0b0e] border border-white/15 rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden backdrop-blur-2xl text-white"
     >
       {/* Top Header */}
       <div className="flex items-center justify-between px-5 py-3.5 bg-[#121216] border-b border-white/10 shrink-0">
@@ -444,7 +444,7 @@ export const AiAssistant = ({ isOpen, onClose }) => {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask anything: batches, FG stock, GRNs, recipes, variance, comparisons..."
+            placeholder="Ask anything..."
             className="w-full pl-4 pr-12 py-3 rounded-2xl bg-black border border-white/10 text-white placeholder-zinc-500 text-xs focus:outline-none focus:border-primary resize-none font-mono"
             disabled={loading}
           />

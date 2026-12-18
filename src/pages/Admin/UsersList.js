@@ -162,7 +162,7 @@ const UserList = () => {
                 User Management Directory
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-                All registered operators, administrators, and viewers with role-based portal access.
+                Registered accounts and access roles.
               </p>
             </div>
 
@@ -175,13 +175,13 @@ const UserList = () => {
 
           {/* Search & Role Filter Bar */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            <div className="relative flex-1 max-w-md">
+            <div className="relative flex-1 w-full sm:max-w-md">
               <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by name, email, or role..."
+                placeholder="Search users..."
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0d0d0d] border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-primary/60 transition-colors"
               />
             </div>
@@ -189,9 +189,9 @@ const UserList = () => {
             <select
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
-              className="px-3.5 py-2.5 rounded-xl bg-[#0d0d0d] border border-white/10 text-sm text-zinc-200 focus:outline-none focus:border-primary/60 cursor-pointer"
+              className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl bg-[#0d0d0d] border border-white/10 text-sm text-zinc-200 focus:outline-none focus:border-primary/60 cursor-pointer"
             >
-              <option value="ALL">All Access Roles ({users.length})</option>
+              <option value="ALL">All Roles</option>
               {ACCESS_ROLES.map((r) => (
                 <option key={r.value} value={r.value}>
                   {r.label} ({roleCounts[r.value] || 0})

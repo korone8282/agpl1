@@ -614,8 +614,8 @@ const SlipIssue = () => {
       <label className="block text-xs font-medium text-gray-300 mb-1">
         Slip No. &amp; Batch Code <span className="text-rose-400">*</span>
       </label>
-      <div className="flex items-center gap-1.5">
-        <div className="relative flex-1 min-w-0">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+        <div className="relative flex-1 min-w-[100px]">
           <FileCheck2 className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -623,24 +623,24 @@ const SlipIssue = () => {
             value={issueSlipNo}
             onChange={(e) => setIssueSlipNo(e.target.value)}
             className="w-full h-[38px] bg-black border border-white/10 rounded-xl pl-8 pr-2 text-xs text-white font-mono placeholder-zinc-600 focus:outline-none focus:border-primary"
-            title="Optional Issue Slip No."
+            title="Issue Slip No."
           />
         </div>
 
-        <div className="relative flex-1 min-w-0">
+        <div className="relative flex-1 min-w-[110px]">
           <Hash className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             ref={batchInputRef}
             type="text"
             required
-            placeholder={`${buildAgBatchCode(issueDate)} *`}
+            placeholder="Batch Code *"
             value={batchNo}
             onChange={(e) => setBatchNo(e.target.value)}
             onDoubleClick={() => setBatchNo(buildAgBatchCode(issueDate))}
             className={`w-full h-[38px] bg-black border rounded-xl pl-8 pr-2 text-xs text-white font-mono uppercase placeholder-zinc-600 focus:outline-none focus:border-primary ${
               !batchNo.trim() ? 'border-amber-500/40' : 'border-white/10'
             }`}
-            title={`Batch Code is required for Confirm Issue (Double-click for ${buildAgBatchCode(issueDate)})`}
+            title={`Batch Code (Double-click: ${buildAgBatchCode(issueDate)})`}
           />
         </div>
 
@@ -776,8 +776,7 @@ const SlipIssue = () => {
             Slip Issue
           </h1>
           <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-            Issue kitchen stock and generate exact-format <strong className="text-emerald-400">Kitchen Requisition (Without Factor)</strong> &amp;{' '}
-            <strong className="text-primary">Store Slip (After Factor)</strong>.
+            Kitchen material issue and slip generation.
           </p>
         </div>
 
