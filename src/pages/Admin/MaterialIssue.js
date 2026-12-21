@@ -84,7 +84,123 @@ const isNonStandardUnit = (unit) => {
   if (!unit) return false;
   const u = String(unit).trim().toLowerCase();
   if (!u) return false;
-  return !['kg', 'kgs', 'g', 'gm', 'gms', 'l', 'ltr', 'ml'].includes(u);
+  return !['kg', 'kgs', 'g', 'gm', 'gms', 'l', 'ltr', 'litre', 'liter', 'ml'].includes(u);
+};
+
+const getUnitConversionFactor = (fromUnit, toUnit, unitWeightKg) => {
+  const f = String(fromUnit || '').trim().toLowerCase();
+  const t = String(toUnit || '').trim().toLowerCase();
+  if (!f || !t || f === t) return 1;
+
+  const getStdKgScale = (u) => {
+    if (['kg', 'kgs', 'l', 'ltr', 'litre', 'liter'].includes(u)) return 1;
+    if (['g', 'gm', 'gms', 'ml'].includes(u)) return 0.001;
+    return null;
+  };
+
+  const fStd = getStdKgScale(f);
+  const tStd = getStdKgScale(t);
+
+  if (fStd !== null && tStd !== null) {
+    return fStd / tStd;
+  }
+
+  const wt = Number(unitWeightKg) || 0;
+  if (wt <= 0) return null;
+
+  if (fStd === null && tStd !== null) {
+    return wt / tStd;
+  }
+  if (fStd !== null && tStd === null) {
+    return fStd / wt;
+  }
+  return 1;
+};
+
+const roundUpContainerQty = (exactVal) => {
+  const n = Number(exactVal);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.ceil(parseFloat(n.toFixed(4)) - 1e-6);
+};
+
+const getGrnUnitOptions = (baseUnit, enteredUnit, unitWeightKg, recipeUnit = 'kg') => {
+  const seen = new Set();
+  const list = [];
+  const push = (u) => {
+    const clean = String(u || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      list.push(clean);
+    }
+  };
+
+  push(enteredUnit);
+  push(baseUnit);
+
+  const lowerUnits = [enteredUnit, baseUnit, recipeUnit].map((u) => String(u || '').trim().toLowerCase());
+  const isLiquid = lowerUnits.some((u) => ['l', 'ltr', 'litre', 'liter', 'ml'].includes(u));
+  const hasWt = Number(unitWeightKg) > 0;
+  const anyStd = lowerUnits.some((u) => !isNonStandardUnit(u) && u);
+
+  if (isLiquid && (anyStd || hasWt)) {
+    push('L');
+    push('ml');
+  } else if (anyStd || hasWt) {
+    push('kg');
+    push('g');
+  }
+
+  return list.length > 0 ? list : ['kg'];
+};
+
+const convertAllocQtyToBase = (alloc, fallbackBaseUnit = 'kg', fallbackWtKg = 0) => {
+  const qty = parseFloat(alloc?.quantity);
+  if (isNaN(qty) || qty <= 0) return 0;
+  const fromU = alloc.displayUnit || alloc.enteredUnit || alloc.unit || fallbackBaseUnit;
+  const toU = alloc.baseUnit || alloc.unit || fallbackBaseUnit;
+  const wt = Number(alloc.unitWeightKg) || Number(fallbackWtKg) || 0;
+  const f = getUnitConversionFactor(fromU, toU, wt);
+  return f === null ? parseFloat(qty.toFixed(4)) : parseFloat((qty * f).toFixed(4));
+};
+
+const convertAllocQtyToRecipe = (alloc, recipeUnit = 'kg', fallbackWtKg = 0) => {
+  const qty = parseFloat(alloc?.quantity);
+  if (isNaN(qty) || qty <= 0) return 0;
+  const fromU = alloc.displayUnit || alloc.enteredUnit || alloc.unit || recipeUnit;
+  const wt = Number(alloc.unitWeightKg) || Number(fallbackWtKg) || 0;
+  const f = getUnitConversionFactor(fromU, recipeUnit || 'kg', wt);
+  return f === null ? parseFloat(qty.toFixed(4)) : parseFloat((qty * f).toFixed(4));
+};
+
+const getAllocMaxInDisplayUnit = (alloc, fallbackBaseUnit = 'kg', fallbackWtKg = 0) => {
+  const maxBase = Math.max(0, Number(alloc?.maxQty) || 0);
+  if (maxBase <= 0) return 0;
+  const fromU = alloc.baseUnit || alloc.unit || fallbackBaseUnit;
+  const toU = alloc.displayUnit || alloc.enteredUnit || fromU;
+  const wt = Number(alloc.unitWeightKg) || Number(fallbackWtKg) || 0;
+  const f = getUnitConversionFactor(fromU, toU, wt);
+  return f === null ? parseFloat(maxBase.toFixed(4)) : parseFloat((maxBase * f).toFixed(4));
+};
+
+const formatGrnOptionLabel = (g, fallbackBaseUnit = 'kg', fallbackWtKg = 0) => {
+  const baseU = g.unit || fallbackBaseUnit || 'kg';
+  const entU = g.enteredUnit || baseU;
+  const wt = Number(g.unitWeightKg) || Number(fallbackWtKg) || 0;
+  const remBase = Number(g.remainingQty) || 0;
+  const baseToEnt = getUnitConversionFactor(baseU, entU, wt);
+  const remEnt = baseToEnt !== null ? parseFloat((remBase * baseToEnt).toFixed(4)) : remBase;
+
+  if (isNonStandardUnit(entU) && wt > 0) {
+    const baseToKg = getUnitConversionFactor(baseU, 'kg', wt);
+    const remKg = baseToKg !== null ? parseFloat((remBase * baseToKg).toFixed(4)) : parseFloat((remEnt * wt).toFixed(4));
+    return `${formatGrnLabel(g.grnNumber)} - ${format3Decimals(remEnt)} ${entU} = ${format3Decimals(remKg)} kg`;
+  }
+  if (entU.toLowerCase() !== baseU.toLowerCase() && baseToEnt !== null) {
+    return `${formatGrnLabel(g.grnNumber)} - ${format3Decimals(remEnt)} ${entU} = ${format3Decimals(remBase)} ${baseU}`;
+  }
+  return `${formatGrnLabel(g.grnNumber)} - ${format3Decimals(remBase)} ${baseU}`;
 };
 
 const getMaterialVariants = (mat) => {
@@ -113,7 +229,19 @@ const getLocalDateStr = (d = new Date()) => {
   return `${yyyy}-${mm}-${dd}`;
 };
 
-const allocateGrnsFifo = (activeGrns = [], targetQty = 0, usedByGrnMap = new Map(), preselectBlankIfZero = false) => {
+const allocateGrnsFifo = (
+  activeGrns = [],
+  targetRecipeQty = 0,
+  usedByGrnMap = new Map(),
+  opts = {}
+) => {
+  const {
+    recipeUnit = 'kg',
+    stockUnit = 'kg',
+    fallbackWtKg = 0,
+    preselectBlankIfZero = false
+  } = opts || {};
+
   const available = (activeGrns || [])
     .map((g) => {
       const usedBefore = usedByGrnMap.get(String(g.ledgerId)) || 0;
@@ -124,40 +252,93 @@ const allocateGrnsFifo = (activeGrns = [], targetQty = 0, usedByGrnMap = new Map
 
   if (available.length === 0) return [];
 
-  if (targetQty <= 0) {
+  const buildSlot = (g, qtyVal, displayUnitOverride) => {
+    const baseU = g.unit || stockUnit || 'kg';
+    const entU = g.enteredUnit || baseU;
+    const wtKg = Number(g.unitWeightKg) || Number(fallbackWtKg) || null;
+    return {
+      ledgerId: g.ledgerId,
+      grnNumber: g.grnNumber,
+      lotNumber: g.lotNumber || '',
+      maxQty: g.availForRow,
+      unit: baseU,
+      baseUnit: baseU,
+      enteredUnit: entU,
+      displayUnit: displayUnitOverride || entU,
+      unitWeightKg: wtKg,
+      quantity: qtyVal === '' ? '' : String(parseFloat(Number(qtyVal).toFixed(4)))
+    };
+  };
+
+  if (targetRecipeQty <= 0) {
     if (!preselectBlankIfZero) return [];
-    const first = available[0];
-    return [
-      {
-        ledgerId: first.ledgerId,
-        grnNumber: first.grnNumber,
-        lotNumber: first.lotNumber || '',
-        maxQty: first.availForRow,
-        unit: first.unit || 'kg',
-        quantity: ''
-      }
-    ];
+    return [buildSlot(available[0], '')];
   }
 
-  let remNeed = parseFloat(Number(targetQty).toFixed(4));
+  let remNeedRecipe = parseFloat(Number(targetRecipeQty).toFixed(4));
   const allocations = [];
+
   for (const g of available) {
-    if (remNeed <= 0) break;
-    const take = Math.min(g.availForRow, remNeed);
-    const roundedTake = parseFloat(take.toFixed(4));
-    if (roundedTake > 0) {
-      allocations.push({
-        ledgerId: g.ledgerId,
-        grnNumber: g.grnNumber,
-        lotNumber: g.lotNumber || '',
-        maxQty: g.availForRow,
-        unit: g.unit || 'kg',
-        quantity: String(roundedTake)
-      });
-      usedByGrnMap.set(String(g.ledgerId), (usedByGrnMap.get(String(g.ledgerId)) || 0) + roundedTake);
-      remNeed = parseFloat((remNeed - roundedTake).toFixed(4));
+    if (remNeedRecipe <= 0.0001) break;
+    const baseU = g.unit || stockUnit || 'kg';
+    const entU = g.enteredUnit || baseU;
+    const wtKg = Number(g.unitWeightKg) || Number(fallbackWtKg) || 0;
+
+    if (isNonStandardUnit(entU)) {
+      if (wtKg <= 0) {
+        if (allocations.length === 0) {
+          allocations.push(buildSlot(g, ''));
+        }
+        break;
+      }
+      const baseToEnt = getUnitConversionFactor(baseU, entU, wtKg);
+      const entToBase = getUnitConversionFactor(entU, baseU, wtKg);
+      if (baseToEnt === null || entToBase === null) continue;
+
+      const availEnt = parseFloat((g.availForRow * baseToEnt).toFixed(4));
+      const exactContainersNeeded = remNeedRecipe / wtKg;
+      const roundedContainersNeeded = roundUpContainerQty(exactContainersNeeded);
+      const takeEnt =
+        availEnt >= roundedContainersNeeded
+          ? roundedContainersNeeded
+          : parseFloat(availEnt.toFixed(4));
+
+      if (takeEnt > 0) {
+        const takeBase = Math.min(g.availForRow, parseFloat((takeEnt * entToBase).toFixed(4)));
+        const takeRecipe = parseFloat((takeEnt * wtKg).toFixed(4));
+        allocations.push(buildSlot(g, takeEnt, entU));
+        usedByGrnMap.set(
+          String(g.ledgerId),
+          parseFloat(((usedByGrnMap.get(String(g.ledgerId)) || 0) + takeBase).toFixed(4))
+        );
+        remNeedRecipe = Math.max(0, parseFloat((remNeedRecipe - takeRecipe).toFixed(4)));
+      }
+    } else {
+      const baseToEnt = getUnitConversionFactor(baseU, entU, wtKg);
+      const entToBase = getUnitConversionFactor(entU, baseU, wtKg);
+      const recToEnt = getUnitConversionFactor(recipeUnit || 'kg', entU, wtKg);
+      const entToRec = getUnitConversionFactor(entU, recipeUnit || 'kg', wtKg);
+      if (baseToEnt === null || entToBase === null || recToEnt === null || entToRec === null) {
+        continue;
+      }
+
+      const availEnt = parseFloat((g.availForRow * baseToEnt).toFixed(4));
+      const needEnt = parseFloat((remNeedRecipe * recToEnt).toFixed(4));
+      const takeEnt = parseFloat(Math.min(availEnt, needEnt).toFixed(4));
+
+      if (takeEnt > 0) {
+        const takeBase = Math.min(g.availForRow, parseFloat((takeEnt * entToBase).toFixed(4)));
+        const takeRecipe = parseFloat((takeEnt * entToRec).toFixed(4));
+        allocations.push(buildSlot(g, takeEnt, entU));
+        usedByGrnMap.set(
+          String(g.ledgerId),
+          parseFloat(((usedByGrnMap.get(String(g.ledgerId)) || 0) + takeBase).toFixed(4))
+        );
+        remNeedRecipe = Math.max(0, parseFloat((remNeedRecipe - takeRecipe).toFixed(4)));
+      }
     }
   }
+
   return allocations;
 };
 
@@ -528,20 +709,40 @@ const MaterialIssue = ({
     const theoreticalGrossQty = recipeGrossKg;
 
     const activeGrns = Array.isArray(matchedRm?.activeGrns) ? matchedRm.activeGrns : [];
+    const fallbackGrnWtKg =
+      selectedVariantKg ||
+      Number(activeGrns.find((g) => Number(g.unitWeightKg) > 0)?.unitWeightKg) ||
+      0;
     const grnAllocations = allocateGrnsFifo(
       activeGrns,
-      isRmNonStd ? 0 : theoreticalGrossQty,
+      theoreticalGrossQty,
       usedByGrnMap,
-      isRmNonStd
+      {
+        recipeUnit: targetUnit,
+        stockUnit,
+        fallbackWtKg: fallbackGrnWtKg,
+        preselectBlankIfZero: isRmNonStd
+      }
     );
-    const allocatedGrnSum = grnAllocations.reduce((s, a) => s + (parseFloat(a.quantity) || 0), 0);
+    const allocatedBaseSum = grnAllocations.reduce(
+      (s, a) => s + convertAllocQtyToBase(a, stockUnit, fallbackGrnWtKg),
+      0
+    );
 
-    // If material has non-zero GRNs, prefill Issue Stock from auto-allocated GRNs; otherwise fall back to theoreticalGrossQty
-    const actualIssued = isRmNonStd
-      ? ''
-      : activeGrns.length > 0
-      ? parseFloat(allocatedGrnSum.toFixed(4))
-      : theoreticalGrossQty;
+    // If material has non-zero GRNs, prefill Issue Stock from auto-allocated GRNs;
+    // otherwise fall back to theoreticalGrossQty (or rounded container qty if variant weight known)
+    const fallbackNonStdQty =
+      isRmNonStd && selectedVariantKg > 0 && theoreticalGrossQty > 0
+        ? roundUpContainerQty(theoreticalGrossQty / selectedVariantKg)
+        : '';
+    const actualIssued =
+      activeGrns.length > 0
+        ? grnAllocations.some((a) => a.quantity !== '')
+          ? parseFloat(allocatedBaseSum.toFixed(4))
+          : ''
+        : isRmNonStd
+        ? fallbackNonStdQty
+        : theoreticalGrossQty;
     const actualIssuedNum = parseFloat(actualIssued) || 0;
     const previouslyIssued = cumulativeIssuedByRm.get(rmKey) || 0;
     const remaining = parseFloat((availStock - previouslyIssued - actualIssuedNum).toFixed(4));
@@ -752,13 +953,29 @@ const MaterialIssue = ({
         : null;
 
     const activeGrns = Array.isArray(newRm.activeGrns) ? newRm.activeGrns : [];
+    const fallbackGrnWtKg =
+      selectedVariantKg ||
+      Number(activeGrns.find((g) => Number(g.unitWeightKg) > 0)?.unitWeightKg) ||
+      0;
     const grnAllocations = allocateGrnsFifo(
       activeGrns,
-      isRmNonStd ? 0 : targetRow.theoreticalGrossQty,
+      targetRow.theoreticalGrossQty,
       new Map(),
-      isRmNonStd
+      {
+        recipeUnit: targetRow.recipeUnit || 'kg',
+        stockUnit,
+        fallbackWtKg: fallbackGrnWtKg,
+        preselectBlankIfZero: isRmNonStd
+      }
     );
-    const allocatedSum = grnAllocations.reduce((s, a) => s + (parseFloat(a.quantity) || 0), 0);
+    const allocatedBaseSum = grnAllocations.reduce(
+      (s, a) => s + convertAllocQtyToBase(a, stockUnit, fallbackGrnWtKg),
+      0
+    );
+    const fallbackNonStdQty =
+      isRmNonStd && selectedVariantKg > 0 && Number(targetRow.theoreticalGrossQty) > 0
+        ? roundUpContainerQty(Number(targetRow.theoreticalGrossQty) / selectedVariantKg)
+        : '';
 
     const updated = [...issueItems];
     updated[rowIdx] = {
@@ -775,11 +992,14 @@ const MaterialIssue = ({
       unitWeightKg: selectedVariantKg,
       activeGrns,
       grnAllocations,
-      actualIssuedQty: isRmNonStd
-        ? ''
-        : activeGrns.length > 0
-        ? parseFloat(allocatedSum.toFixed(4))
-        : targetRow.theoreticalGrossQty
+      actualIssuedQty:
+        activeGrns.length > 0
+          ? grnAllocations.some((a) => a.quantity !== '')
+            ? parseFloat(allocatedBaseSum.toFixed(4))
+            : ''
+          : isRmNonStd
+          ? fallbackNonStdQty
+          : targetRow.theoreticalGrossQty
     };
 
     // Recalculate remainingStock progressively across all rows
@@ -929,11 +1149,36 @@ const MaterialIssue = ({
     if (isNaN(variantKg) || variantKg <= 0) return;
 
     const updated = [...issueItems];
-    updated[idx] = {
-      ...updated[idx],
-      unitWeightKg: variantKg
-    };
+    const row = { ...updated[idx], unitWeightKg: variantKg };
 
+    if ((row.activeGrns || []).length > 0) {
+      const usedByOthers = new Map();
+      updated.forEach((it, rIdx) => {
+        if (rIdx === idx) return;
+        (it.grnAllocations || []).forEach((a) => {
+          const baseQ = convertAllocQtyToBase(a, it.stockUnit || it.unit, it.unitWeightKg);
+          if (a.ledgerId && baseQ > 0) {
+            usedByOthers.set(String(a.ledgerId), (usedByOthers.get(String(a.ledgerId)) || 0) + baseQ);
+          }
+        });
+      });
+      row.grnAllocations = allocateGrnsFifo(
+        row.activeGrns,
+        Number(row.theoreticalGrossQty) || 0,
+        usedByOthers,
+        {
+          recipeUnit: row.recipeUnit || 'kg',
+          stockUnit: row.stockUnit || row.unit || 'kg',
+          fallbackWtKg: variantKg,
+          preselectBlankIfZero: true
+        }
+      );
+      updated[idx] = syncRowIssueFromGrns(row);
+    } else {
+      updated[idx] = row;
+    }
+
+    recalculateAllRemainingStock(updated);
     setIssueItems(updated);
   };
 
@@ -1053,19 +1298,28 @@ const MaterialIssue = ({
     if (allocs.length === 0) {
       return row;
     }
-    const sum = allocs.reduce((s, a) => {
-      const n = parseFloat(a.quantity);
-      return s + (isNaN(n) || n < 0 ? 0 : n);
+    const baseUnit = row.stockUnit || row.unit || 'kg';
+    const hasAnyValue = allocs.some((a) => a.quantity !== '' && a.quantity !== undefined && a.quantity !== null);
+    if (!hasAnyValue) {
+      return {
+        ...row,
+        actualIssuedQty: ''
+      };
+    }
+    const sumBase = allocs.reduce((s, a) => {
+      return s + convertAllocQtyToBase(a, baseUnit, row.unitWeightKg);
     }, 0);
     return {
       ...row,
-      actualIssuedQty: parseFloat(sum.toFixed(4))
+      actualIssuedQty: parseFloat(sumBase.toFixed(4))
     };
   };
 
   const handleGrnSelectChange = (rowIdx, allocIdx, newLedgerId) => {
     const updated = [...issueItems];
     const row = { ...updated[rowIdx] };
+    const rowBaseUnit = row.stockUnit || row.unit || 'kg';
+    const rowRecipeUnit = row.recipeUnit || 'kg';
 
     if (!newLedgerId) {
       const nextAllocs = [...(row.grnAllocations || [])];
@@ -1088,30 +1342,64 @@ const MaterialIssue = ({
     const chosen = grns.find((g) => String(g.ledgerId) === String(newLedgerId));
     if (!chosen) return;
 
-    const usedInOtherRows = updated.reduce((acc, it, idx) => {
+    const usedInOtherRowsBase = updated.reduce((acc, it, idx) => {
       if (idx === rowIdx) return acc;
       (it.grnAllocations || []).forEach((a) => {
         if (String(a.ledgerId) === String(newLedgerId)) {
-          acc += parseFloat(a.quantity) || 0;
+          acc += convertAllocQtyToBase(a, it.stockUnit || it.unit, it.unitWeightKg);
         }
       });
       return acc;
     }, 0);
 
-    const maxForThisRow = Math.max(0, parseFloat(((Number(chosen.remainingQty) || 0) - usedInOtherRows).toFixed(4)));
+    const maxForThisRowBase = Math.max(
+      0,
+      parseFloat(((Number(chosen.remainingQty) || 0) - usedInOtherRowsBase).toFixed(4))
+    );
+    const gBaseUnit = chosen.unit || rowBaseUnit;
+    const gEnteredUnit = chosen.enteredUnit || gBaseUnit;
+    const gWtKg = Number(chosen.unitWeightKg) || Number(row.unitWeightKg) || null;
+    const baseToDisplay = getUnitConversionFactor(gBaseUnit, gEnteredUnit, gWtKg);
+    const maxForThisRowDisplay =
+      baseToDisplay !== null ? parseFloat((maxForThisRowBase * baseToDisplay).toFixed(4)) : maxForThisRowBase;
+
     const nextAllocs = [...(row.grnAllocations || [])];
-    const prevQty = parseFloat(nextAllocs[allocIdx]?.quantity);
+    const prevAlloc = nextAllocs[allocIdx];
+    const prevQty = parseFloat(prevAlloc?.quantity);
     let initialQty = '';
+
     if (!isNaN(prevQty) && prevQty > 0) {
-      initialQty = String(parseFloat(Math.min(prevQty, maxForThisRow).toFixed(4)));
-    } else if (!isNonStandardUnit(row.stockUnit || row.unit)) {
-      const otherAllocatedSum = nextAllocs.reduce(
-        (sum, a, i) => (i === allocIdx ? sum : sum + (parseFloat(a.quantity) || 0)),
+      const prevUnit = prevAlloc?.displayUnit || prevAlloc?.enteredUnit || gEnteredUnit;
+      const prevToNew = getUnitConversionFactor(prevUnit, gEnteredUnit, gWtKg);
+      const convertedPrev = prevToNew !== null ? prevQty * prevToNew : prevQty;
+      initialQty = String(parseFloat(Math.min(convertedPrev, maxForThisRowDisplay).toFixed(4)));
+    } else {
+      const otherAllocatedRecipe = nextAllocs.reduce(
+        (sum, a, i) => (i === allocIdx ? sum : sum + convertAllocQtyToRecipe(a, rowRecipeUnit, row.unitWeightKg)),
         0
       );
-      const unmet = Math.max(0, parseFloat(((Number(row.theoreticalGrossQty) || 0) - otherAllocatedSum).toFixed(4)));
-      if (unmet > 0) {
-        initialQty = String(parseFloat(Math.min(maxForThisRow, unmet).toFixed(4)));
+      const unmetRecipe = Math.max(
+        0,
+        parseFloat(((Number(row.theoreticalGrossQty) || 0) - otherAllocatedRecipe).toFixed(4))
+      );
+      if (unmetRecipe > 0.0001) {
+        if (isNonStandardUnit(gEnteredUnit)) {
+          if (gWtKg > 0) {
+            const roundedNeed = roundUpContainerQty(unmetRecipe / gWtKg);
+            const takeDisplay =
+              maxForThisRowDisplay >= roundedNeed
+                ? roundedNeed
+                : parseFloat(maxForThisRowDisplay.toFixed(4));
+            if (takeDisplay > 0) initialQty = String(takeDisplay);
+          }
+        } else {
+          const recToDisp = getUnitConversionFactor(rowRecipeUnit, gEnteredUnit, gWtKg);
+          if (recToDisp !== null) {
+            const needDisplay = unmetRecipe * recToDisp;
+            const takeDisplay = parseFloat(Math.min(maxForThisRowDisplay, needDisplay).toFixed(4));
+            if (takeDisplay > 0) initialQty = String(takeDisplay);
+          }
+        }
       }
     }
 
@@ -1119,10 +1407,53 @@ const MaterialIssue = ({
       ledgerId: chosen.ledgerId,
       grnNumber: chosen.grnNumber,
       lotNumber: chosen.lotNumber || '',
-      maxQty: maxForThisRow,
-      unit: chosen.unit || row.stockUnit || 'kg',
+      maxQty: maxForThisRowBase,
+      unit: gBaseUnit,
+      baseUnit: gBaseUnit,
+      enteredUnit: gEnteredUnit,
+      displayUnit: gEnteredUnit,
+      unitWeightKg: gWtKg,
       quantity: initialQty
     };
+    row.grnAllocations = nextAllocs;
+    updated[rowIdx] = syncRowIssueFromGrns(row);
+    recalculateAllRemainingStock(updated);
+    setIssueItems(updated);
+  };
+
+  const handleGrnUnitChange = (rowIdx, allocIdx, newUnit) => {
+    const updated = [...issueItems];
+    const row = { ...updated[rowIdx] };
+    const nextAllocs = [...(row.grnAllocations || [])];
+    const alloc = nextAllocs[allocIdx];
+    if (!alloc || !newUnit) return;
+
+    const oldUnit = alloc.displayUnit || alloc.enteredUnit || alloc.unit || row.stockUnit || 'kg';
+    if (oldUnit.toLowerCase() === String(newUnit).trim().toLowerCase()) return;
+
+    const wtKg = Number(alloc.unitWeightKg) || Number(row.unitWeightKg) || 0;
+    const baseUnit = alloc.baseUnit || alloc.unit || row.stockUnit || 'kg';
+    const nextAlloc = {
+      ...alloc,
+      displayUnit: newUnit
+    };
+
+    if (alloc.quantity !== '' && alloc.quantity !== undefined && alloc.quantity !== null) {
+      const parsed = parseFloat(alloc.quantity);
+      if (!isNaN(parsed) && parsed >= 0) {
+        const factor = getUnitConversionFactor(oldUnit, newUnit, wtKg);
+        if (factor !== null) {
+          let converted = parseFloat((parsed * factor).toFixed(4));
+          const maxDisplay = getAllocMaxInDisplayUnit(nextAlloc, baseUnit, wtKg);
+          if (alloc.ledgerId && converted > maxDisplay) {
+            converted = parseFloat(maxDisplay.toFixed(4));
+          }
+          nextAlloc.quantity = String(converted);
+        }
+      }
+    }
+
+    nextAllocs[allocIdx] = nextAlloc;
     row.grnAllocations = nextAllocs;
     updated[rowIdx] = syncRowIssueFromGrns(row);
     recalculateAllRemainingStock(updated);
@@ -1136,20 +1467,31 @@ const MaterialIssue = ({
     const alloc = nextAllocs[allocIdx];
     if (!alloc) return;
 
+    const rowBaseUnit = row.stockUnit || row.unit || 'kg';
+    const allocBaseUnit = alloc.baseUnit || alloc.unit || rowBaseUnit;
+    const displayUnit = alloc.displayUnit || alloc.enteredUnit || allocBaseUnit;
+    const wtKg = Number(alloc.unitWeightKg) || Number(row.unitWeightKg) || 0;
+
     const rmKey = String(row.rawMaterialId || row.materialName).trim().toLowerCase();
-    const usedInPriorRows = updated.slice(0, rowIdx).reduce((sum, it) => {
+    const usedInPriorRowsBase = updated.slice(0, rowIdx).reduce((sum, it) => {
       const itKey = String(it.rawMaterialId || it.materialName).trim().toLowerCase();
       if (itKey !== rmKey) return sum;
       const n = parseFloat(it.actualIssuedQty);
       return sum + (isNaN(n) ? 0 : n);
     }, 0);
-    const otherAllocsInRow = nextAllocs.reduce(
-      (sum, a, i) => (i === allocIdx ? sum : sum + (parseFloat(a.quantity) || 0)),
+    const otherAllocsInRowBase = nextAllocs.reduce(
+      (sum, a, i) => (i === allocIdx ? sum : sum + convertAllocQtyToBase(a, rowBaseUnit, row.unitWeightKg)),
       0
     );
-    const rmAvailCap = Math.max(0, parseFloat(((Number(row.availableStock) || 0) - usedInPriorRows - otherAllocsInRow).toFixed(4)));
-    const grnAvailCap = Math.max(0, Number(alloc.maxQty) || 0);
-    const maxAllowed = Math.min(grnAvailCap, rmAvailCap);
+    const rmAvailCapBase = Math.max(
+      0,
+      parseFloat(((Number(row.availableStock) || 0) - usedInPriorRowsBase - otherAllocsInRowBase).toFixed(4))
+    );
+    const grnAvailCapBase = Math.max(0, Number(alloc.maxQty) || 0);
+    const maxAllowedBase = Math.min(grnAvailCapBase, rmAvailCapBase);
+    const baseToDisplay = getUnitConversionFactor(allocBaseUnit, displayUnit, wtKg);
+    const maxAllowedDisplay =
+      baseToDisplay !== null ? parseFloat((maxAllowedBase * baseToDisplay).toFixed(4)) : maxAllowedBase;
 
     let sanitizedVal = val;
     if (val !== '') {
@@ -1157,8 +1499,8 @@ const MaterialIssue = ({
       if (!isNaN(parsed)) {
         if (parsed < 0) {
           sanitizedVal = '0';
-        } else if (parsed > maxAllowed) {
-          sanitizedVal = String(parseFloat(maxAllowed.toFixed(4)));
+        } else if (parsed > maxAllowedDisplay) {
+          sanitizedVal = String(parseFloat(maxAllowedDisplay.toFixed(4)));
         }
       }
     }
@@ -1185,6 +1527,7 @@ const MaterialIssue = ({
     const hasAvailable = activeGrns.some((g) => !existingIds.has(String(g.ledgerId)));
     if (!hasAvailable) return;
 
+    const defaultUnit = row.stockUnit || 'kg';
     row.grnAllocations = [
       ...existingAllocs,
       {
@@ -1192,7 +1535,11 @@ const MaterialIssue = ({
         grnNumber: '',
         lotNumber: '',
         maxQty: 0,
-        unit: row.stockUnit || 'kg',
+        unit: defaultUnit,
+        baseUnit: defaultUnit,
+        enteredUnit: defaultUnit,
+        displayUnit: defaultUnit,
+        unitWeightKg: row.unitWeightKg || null,
         quantity: ''
       }
     ];
@@ -1230,13 +1577,23 @@ const MaterialIssue = ({
         updated.forEach((it, rIdx) => {
           if (rIdx === idx) return;
           (it.grnAllocations || []).forEach((a) => {
-            const q = parseFloat(a.quantity) || 0;
-            if (a.ledgerId && q > 0) {
-              usedByOthers.set(String(a.ledgerId), (usedByOthers.get(String(a.ledgerId)) || 0) + q);
+            const baseQ = convertAllocQtyToBase(a, it.stockUnit || it.unit, it.unitWeightKg);
+            if (a.ledgerId && baseQ > 0) {
+              usedByOthers.set(String(a.ledgerId), (usedByOthers.get(String(a.ledgerId)) || 0) + baseQ);
             }
           });
         });
-        row.grnAllocations = allocateGrnsFifo(row.activeGrns, numVal, usedByOthers, false);
+        const rowBaseUnit = row.stockUnit || row.unit || 'kg';
+        const rowRecipeUnit = row.recipeUnit || 'kg';
+        const rowWtKg = Number(row.unitWeightKg) || 0;
+        const baseToRecipe = getUnitConversionFactor(rowBaseUnit, rowRecipeUnit, rowWtKg);
+        const targetRecipeQty = baseToRecipe !== null ? numVal * baseToRecipe : numVal;
+        row.grnAllocations = allocateGrnsFifo(row.activeGrns, targetRecipeQty, usedByOthers, {
+          recipeUnit: rowRecipeUnit,
+          stockUnit: rowBaseUnit,
+          fallbackWtKg: rowWtKg,
+          preselectBlankIfZero: false
+        });
       } else {
         row.grnAllocations = (row.grnAllocations || []).map((a) => ({ ...a, quantity: '' }));
       }
@@ -1305,13 +1662,17 @@ const MaterialIssue = ({
     }
 
     for (const it of issueItems) {
+      const itBaseUnit = it.stockUnit || it.unit || 'kg';
       for (const alloc of (it.grnAllocations || [])) {
-        const qtyVal = parseFloat(alloc.quantity) || 0;
-        if (qtyVal <= 0) continue;
-        const maxVal = Number(alloc.maxQty) || 0;
-        if (qtyVal > maxVal + 0.0001) {
+        const qtyDisplay = parseFloat(alloc.quantity) || 0;
+        if (qtyDisplay <= 0) continue;
+        const qtyBase = convertAllocQtyToBase(alloc, itBaseUnit, it.unitWeightKg);
+        const maxBase = Number(alloc.maxQty) || 0;
+        if (qtyBase > maxBase + 0.0001) {
+          const dispU = alloc.displayUnit || alloc.enteredUnit || alloc.unit || itBaseUnit;
+          const maxDisp = getAllocMaxInDisplayUnit(alloc, itBaseUnit, it.unitWeightKg);
           toast.error(
-            `${it.materialName}: ${formatGrnLabel(alloc.grnNumber)} only has ${format3Decimals(maxVal)} ${alloc.unit || it.stockUnit || 'kg'} available`
+            `${it.materialName}: ${formatGrnLabel(alloc.grnNumber)} only has ${format3Decimals(maxDisp)} ${dispU} available`
           );
           return;
         }
@@ -1344,12 +1705,18 @@ const MaterialIssue = ({
           actualIssuedQty: parseFloat((Number(it.actualIssuedQty) || 0).toFixed(4)),
           grnAllocations: (it.grnAllocations || [])
             .filter((a) => a && a.ledgerId && parseFloat(a.quantity) > 0)
-            .map((a) => ({
-              ledgerId: a.ledgerId,
-              grnNumber: a.grnNumber,
-              lotNumber: a.lotNumber || '',
-              quantity: parseFloat(Number(a.quantity).toFixed(4))
-            }))
+            .map((a) => {
+              const itBaseUnit = it.stockUnit || it.unit || 'kg';
+              const baseQty = convertAllocQtyToBase(a, itBaseUnit, it.unitWeightKg);
+              return {
+                ledgerId: a.ledgerId,
+                grnNumber: a.grnNumber,
+                lotNumber: a.lotNumber || '',
+                quantity: parseFloat(baseQty.toFixed(4)),
+                enteredQuantity: parseFloat(Number(a.quantity).toFixed(4)),
+                enteredUnit: a.displayUnit || a.enteredUnit || a.unit || itBaseUnit
+              };
+            })
         })),
         notes:
           calcBasis === 'YIELD'
@@ -1533,7 +1900,7 @@ const MaterialIssue = ({
       )}
 
       {/* Issue Material Form */}
-      <div className="relative z-30 bg-secondary/15 border border-white/10 rounded-2xl p-6 lg:p-8 mb-10 backdrop-blur-sm">
+      <div className="relative z-30 bg-secondary/15 border border-white/10 rounded-2xl p-4 sm:p-6 lg:p-8 mb-10 backdrop-blur-sm">
         <form onSubmit={(e) => e.preventDefault()} className="space-y-6">
           {/* Step 1: Mode Switcher (Left Top: Issue From | Right Top: Issued On) */}
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/10">
@@ -2170,7 +2537,8 @@ const MaterialIssue = ({
               </div>
 
               <div className="bg-black/50 border border-white/10 rounded-xl overflow-hidden">
-                <table className="w-full text-left text-xs border-collapse">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[920px] text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-white/5 border-b border-white/10 text-gray-400">
                       <th className="py-3 px-3 w-10 text-center font-mono text-gray-400">#</th>
@@ -2266,24 +2634,108 @@ const MaterialIssue = ({
                             {(() => {
                               const activeGrns = item.activeGrns || [];
                               const allocs = item.grnAllocations || [];
-                              const reqCompareQty =
-                                isNonStd && activeVariantKg > 0
-                                  ? parseFloat(((Number(item.theoreticalGrossQty) || 0) / activeVariantKg).toFixed(4))
-                                  : Number(item.theoreticalGrossQty) || 0;
-                              const allocSum = allocs.reduce(
-                                (sum, a) => sum + (parseFloat(a.quantity) || 0),
+                              const reqRecipeQty = Number(item.theoreticalGrossQty) || 0;
+                              const allocRecipeSum = allocs.reduce(
+                                (sum, a) => sum + convertAllocQtyToRecipe(a, recipeUnit, activeVariantKg),
                                 0
                               );
-                              const effectiveIssuedForCompare =
-                                allocs.length > 0 ? allocSum : (Number(item.actualIssuedQty) || 0);
-                              const shortfallQty = parseFloat(
-                                (reqCompareQty - effectiveIssuedForCompare).toFixed(4)
+                              const fallbackIssuedRecipe = (() => {
+                                const rawIssued = Number(item.actualIssuedQty) || 0;
+                                const f = getUnitConversionFactor(stockUnit, recipeUnit, activeVariantKg);
+                                return f !== null ? rawIssued * f : rawIssued;
+                              })();
+                              const effectiveIssuedRecipe =
+                                allocs.length > 0 ? allocRecipeSum : fallbackIssuedRecipe;
+
+                              const shortfallRecipe = parseFloat(
+                                (reqRecipeQty - effectiveIssuedRecipe).toFixed(4)
                               );
-                              const excessQty = parseFloat(
-                                (effectiveIssuedForCompare - reqCompareQty).toFixed(4)
+                              const excessRecipe = parseFloat(
+                                (effectiveIssuedRecipe - reqRecipeQty).toFixed(4)
                               );
-                              const needsMore = reqCompareQty > 0 && shortfallQty > 0.0001;
-                              const exceedsRequired = reqCompareQty > 0 && excessQty > 0.0001;
+
+                              const lastAlloc = allocs.length > 0 ? allocs[allocs.length - 1] : null;
+                              const refDisplayUnit =
+                                lastAlloc?.displayUnit ||
+                                lastAlloc?.enteredUnit ||
+                                activeGrns[0]?.enteredUnit ||
+                                stockUnit;
+                              const refWtKg =
+                                Number(lastAlloc?.unitWeightKg) ||
+                                Number(activeGrns[0]?.unitWeightKg) ||
+                                activeVariantKg ||
+                                0;
+                              const refIsContainer = isNonStandardUnit(refDisplayUnit) && refWtKg > 0;
+
+                              const needsMore = reqRecipeQty > 0 && shortfallRecipe > 0.0001;
+
+                              // Whole-container rounding grace: if all positive allocs use container units
+                              // and subtracting 1 container drops below required kg, don't flag red excess
+                              const positiveAllocs = allocs.filter((a) => (parseFloat(a.quantity) || 0) > 0);
+                              const allAllocsAreContainers =
+                                positiveAllocs.length > 0 &&
+                                positiveAllocs.every((a) => {
+                                  const du = a.displayUnit || a.enteredUnit || a.unit || stockUnit;
+                                  const wt = Number(a.unitWeightKg) || activeVariantKg || 0;
+                                  return isNonStandardUnit(du) && wt > 0;
+                                });
+                              const lastPositiveContainer = allAllocsAreContainers
+                                ? positiveAllocs[positiveAllocs.length - 1]
+                                : null;
+                              const lastContainerWt =
+                                Number(lastPositiveContainer?.unitWeightKg) || activeVariantKg || 0;
+                              const isJustContainerRounding =
+                                allAllocsAreContainers &&
+                                lastContainerWt > 0 &&
+                                excessRecipe > 0.0001 &&
+                                effectiveIssuedRecipe - lastContainerWt < reqRecipeQty - 0.0001;
+
+                              const exceedsRequired =
+                                reqRecipeQty > 0 && excessRecipe > 0.0001 && !isJustContainerRounding;
+
+                              const formatShortfallText = () => {
+                                if (refIsContainer) {
+                                  const exactMore = shortfallRecipe / refWtKg;
+                                  const roundedMore = roundUpContainerQty(exactMore);
+                                  const exactLabel = parseFloat(exactMore.toFixed(2));
+                                  return `(+${roundedMore} ${refDisplayUnit}${
+                                    Math.abs(roundedMore - exactMore) > 0.005 ? ` (${exactLabel})` : ''
+                                  } / ${format3Decimals(shortfallRecipe)} ${recipeUnit} more req.)`;
+                                }
+                                const recToDisp = getUnitConversionFactor(recipeUnit, refDisplayUnit, refWtKg);
+                                if (recToDisp !== null && refDisplayUnit.toLowerCase() !== recipeUnit.toLowerCase()) {
+                                  const moreDisp = parseFloat((shortfallRecipe * recToDisp).toFixed(4));
+                                  return `(+${format3Decimals(moreDisp)} ${refDisplayUnit} more req.)`;
+                                }
+                                return `(+${format3Decimals(shortfallRecipe)} ${recipeUnit} more req.)`;
+                              };
+
+                              const formatExcessText = () => {
+                                if (allAllocsAreContainers && lastContainerWt > 0) {
+                                  const maxAllowedContainers = roundUpContainerQty(reqRecipeQty / lastContainerWt);
+                                  const exactDiffContainers = excessRecipe / lastContainerWt;
+                                  const extraWholeContainers = Math.floor(
+                                    parseFloat(exactDiffContainers.toFixed(4)) + 1e-6
+                                  );
+                                  const uLabel =
+                                    lastPositiveContainer?.displayUnit ||
+                                    lastPositiveContainer?.enteredUnit ||
+                                    refDisplayUnit;
+                                  if (extraWholeContainers >= 1 && maxAllowedContainers > 0) {
+                                    return `Exceeds required (+${extraWholeContainers} ${uLabel} / +${format3Decimals(excessRecipe)} ${recipeUnit})`;
+                                  }
+                                }
+                                const recToDisp = getUnitConversionFactor(recipeUnit, refDisplayUnit, refWtKg);
+                                if (
+                                  !isNonStandardUnit(refDisplayUnit) &&
+                                  recToDisp !== null &&
+                                  refDisplayUnit.toLowerCase() !== recipeUnit.toLowerCase()
+                                ) {
+                                  const exDisp = parseFloat((excessRecipe * recToDisp).toFixed(4));
+                                  return `Exceeds required (+${format3Decimals(exDisp)} ${refDisplayUnit})`;
+                                }
+                                return `Exceeds required (+${format3Decimals(excessRecipe)} ${recipeUnit})`;
+                              };
 
                               if (activeGrns.length === 0) {
                                 return (
@@ -2294,7 +2746,7 @@ const MaterialIssue = ({
                                     {exceedsRequired && (
                                       <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[10px] font-mono font-semibold">
                                         <AlertTriangle className="w-3 h-3 shrink-0" />
-                                        Exceeds required (+{format3Decimals(excessQty)} {stockUnit})
+                                        {formatExcessText()}
                                       </div>
                                     )}
                                   </div>
@@ -2309,7 +2761,7 @@ const MaterialIssue = ({
                                 activeGrns.some((g) => !selectedElsewhere.has(String(g.ledgerId)));
 
                               return (
-                                <div className="space-y-1.5 min-w-[260px]">
+                                <div className="space-y-1.5 min-w-[300px]">
                                   {allocs.map((alloc, allocIdx) => {
                                     const otherIds = new Set(
                                       allocs
@@ -2322,57 +2774,101 @@ const MaterialIssue = ({
                                         !otherIds.has(String(g.ledgerId))
                                     );
                                     const isLastRow = allocIdx === allocs.length - 1;
+                                    const allocWtKg = Number(alloc.unitWeightKg) || activeVariantKg || 0;
+                                    const allocBaseU = alloc.baseUnit || alloc.unit || stockUnit;
+                                    const allocEntU = alloc.enteredUnit || allocBaseU;
+                                    const allocDispU = alloc.displayUnit || allocEntU;
+                                    const unitOptions = getGrnUnitOptions(
+                                      allocBaseU,
+                                      allocEntU,
+                                      allocWtKg,
+                                      recipeUnit
+                                    );
+                                    const maxDispQty = getAllocMaxInDisplayUnit(alloc, stockUnit, activeVariantKg);
+                                    const allocKgPreview =
+                                      isNonStandardUnit(allocDispU) && allocWtKg > 0 && (parseFloat(alloc.quantity) || 0) > 0
+                                        ? parseFloat(((parseFloat(alloc.quantity) || 0) * allocWtKg).toFixed(4))
+                                        : null;
 
                                     return (
-                                      <div key={`${alloc.ledgerId || 'new'}_${allocIdx}`} className="flex flex-wrap items-center gap-1.5">
-                                        <select
-                                          value={alloc.ledgerId}
-                                          onChange={(e) => handleGrnSelectChange(idx, allocIdx, e.target.value)}
-                                          className={`flex-1 min-w-[130px] bg-black border rounded-lg px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-primary cursor-pointer ${
-                                            alloc.ledgerId
-                                              ? 'border-white/15 text-amber-300'
-                                              : 'border-primary/60 text-white'
-                                          }`}
-                                        >
-                                          <option value="">-- Select GRN --</option>
-                                          {optionsForSlot.map((g) => (
-                                            <option key={g.ledgerId} value={g.ledgerId}>
-                                              {formatGrnLabel(g.grnNumber)} - {format3Decimals(g.remainingQty)} {g.unit}
-                                            </option>
-                                          ))}
-                                        </select>
-                                        <input
-                                          type="number"
-                                          step="0.0001"
-                                          min="0"
-                                          max={alloc.ledgerId ? alloc.maxQty : undefined}
-                                          disabled={!alloc.ledgerId}
-                                          placeholder="Qty"
-                                          value={alloc.quantity}
-                                          onChange={(e) => handleGrnQtyChange(idx, allocIdx, e.target.value)}
-                                          title={
-                                            alloc.ledgerId
-                                              ? `Available in ${formatGrnLabel(alloc.grnNumber)}: ${format3Decimals(alloc.maxQty)} ${alloc.unit || stockUnit}`
-                                              : 'Select a GRN first'
-                                          }
-                                          className="w-16 bg-black border border-white/15 text-white text-right rounded-lg px-1.5 py-1 text-[11px] font-mono font-bold focus:outline-none focus:border-primary disabled:opacity-40"
-                                        />
-                                        <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                                          {alloc.unit || stockUnit}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveGrnAllocation(idx, allocIdx)}
-                                          title="Remove GRN"
-                                          className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
+                                      <div key={`${alloc.ledgerId || 'new'}_${allocIdx}`} className="space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <select
+                                            value={alloc.ledgerId}
+                                            onChange={(e) => handleGrnSelectChange(idx, allocIdx, e.target.value)}
+                                            className={`flex-1 min-w-[145px] bg-black border rounded-lg px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-primary cursor-pointer ${
+                                              alloc.ledgerId
+                                                ? 'border-white/15 text-amber-300'
+                                                : 'border-primary/60 text-white'
+                                            }`}
+                                          >
+                                            <option value="">-- Select GRN --</option>
+                                            {optionsForSlot.map((g) => (
+                                              <option key={g.ledgerId} value={g.ledgerId}>
+                                                {formatGrnOptionLabel(g, stockUnit, activeVariantKg)}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <input
+                                            type="number"
+                                            step="any"
+                                            min="0"
+                                            max={alloc.ledgerId ? maxDispQty : undefined}
+                                            disabled={!alloc.ledgerId}
+                                            placeholder="Qty"
+                                            value={alloc.quantity}
+                                            onChange={(e) => handleGrnQtyChange(idx, allocIdx, e.target.value)}
+                                            title={
+                                              alloc.ledgerId
+                                                ? `Available in ${formatGrnLabel(alloc.grnNumber)}: ${format3Decimals(maxDispQty)} ${allocDispU}`
+                                                : 'Select a GRN first'
+                                            }
+                                            className="w-16 bg-black border border-white/15 text-white text-right rounded-lg px-1.5 py-1 text-[11px] font-mono font-bold focus:outline-none focus:border-primary disabled:opacity-40"
+                                          />
+                                          <select
+                                            value={allocDispU}
+                                            disabled={!alloc.ledgerId || unitOptions.length <= 1}
+                                            onChange={(e) => handleGrnUnitChange(idx, allocIdx, e.target.value)}
+                                            title="Unit"
+                                            className="bg-black border border-white/15 text-zinc-200 rounded-lg px-1.5 py-1 text-[10px] font-mono focus:outline-none focus:border-primary cursor-pointer disabled:opacity-50"
+                                          >
+                                            {unitOptions.map((uOpt) => (
+                                              <option key={uOpt} value={uOpt}>
+                                                {uOpt}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveGrnAllocation(idx, allocIdx)}
+                                            title="Remove GRN"
+                                            className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
 
-                                        {isLastRow && needsMore && (
-                                          <span className="text-[10px] font-mono text-emerald-400 whitespace-nowrap">
-                                            (+{format3Decimals(shortfallQty)} {stockUnit} more req.)
-                                          </span>
+                                          {isLastRow && needsMore && (
+                                            <span className="text-[10px] font-mono text-emerald-400 whitespace-nowrap">
+                                              {formatShortfallText()}
+                                            </span>
+                                          )}
+                                        </div>
+                                        {allocKgPreview !== null && (
+                                          <div className="text-[10px] font-mono text-zinc-400 pl-0.5">
+                                            = {format3Decimals(allocKgPreview)} kg
+                                            {isLastRow && isJustContainerRounding && lastContainerWt > 0 && (() => {
+                                              const priorKg = allocs
+                                                .slice(0, allocIdx)
+                                                .reduce((s, a) => s + convertAllocQtyToRecipe(a, recipeUnit, activeVariantKg), 0);
+                                              const needForThisSlotKg = Math.max(0, reqRecipeQty - priorKg);
+                                              const exactSlotContainers = parseFloat((needForThisSlotKg / lastContainerWt).toFixed(2));
+                                              return (
+                                                <span className="text-emerald-400/80 ml-1.5">
+                                                  (rounded from {exactSlotContainers} {allocDispU})
+                                                </span>
+                                              );
+                                            })()}
+                                          </div>
                                         )}
                                       </div>
                                     );
@@ -2392,14 +2888,14 @@ const MaterialIssue = ({
 
                                     {allocs.length === 0 && needsMore && (
                                       <span className="text-[10px] font-mono text-emerald-400 whitespace-nowrap">
-                                        (+{format3Decimals(shortfallQty)} {stockUnit} more req.)
+                                        {formatShortfallText()}
                                       </span>
                                     )}
 
                                     {exceedsRequired && (
                                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[10px] font-mono font-semibold">
                                         <AlertTriangle className="w-3 h-3 shrink-0" />
-                                        Exceeds required (+{format3Decimals(excessQty)} {stockUnit})
+                                        {formatExcessText()}
                                       </span>
                                     )}
                                   </div>
@@ -2518,6 +3014,7 @@ const MaterialIssue = ({
                     })}
                   </tbody>
                 </table>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-6 border-t border-white/10 mt-6">
@@ -2799,9 +3296,10 @@ const MaterialIssue = ({
                                               {Array.isArray(item.grnAllocations) && item.grnAllocations.length > 0 && (
                                                 <div className="text-[10px] font-mono text-amber-300/90 mt-0.5">
                                                   {item.grnAllocations
-                                                    .map(
-                                                      (ga) =>
-                                                        `${formatGrnLabel(ga.grnNumber)}: ${format3Decimals(ga.quantity)} ${item.unit || 'kg'}`
+                                                    .map((ga) =>
+                                                      ga.enteredQuantity && ga.enteredUnit
+                                                        ? `${formatGrnLabel(ga.grnNumber)}: ${format3Decimals(ga.enteredQuantity)} ${ga.enteredUnit}`
+                                                        : `${formatGrnLabel(ga.grnNumber)}: ${format3Decimals(ga.quantity)} ${item.unit || 'kg'}`
                                                     )
                                                     .join(' | ')}
                                                 </div>

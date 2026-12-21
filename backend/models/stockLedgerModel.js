@@ -33,6 +33,15 @@ const stockLedgerSchema = new mongoose.Schema(
             type: String,
             default: 'kg'
         },
+        enteredUnit: {
+            type: String,
+            default: '',
+            trim: true
+        },
+        enteredQuantity: {
+            type: Number,
+            default: null
+        },
         unitWeightKg: {
             type: Number,
             default: null

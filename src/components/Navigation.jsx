@@ -53,7 +53,7 @@ export const Navigation = ({ className }) => {
       {isMobile && (
         <button 
           onClick={() => setIsMobileOpen(!isMobileOpen)}
-          className="fixed z-50 top-[20%] left-2 p-2 rounded-full bg-black/40 backdrop-blur-xl border border-white/10 hover:bg-black/50 transition-colors duration-300"
+          className="fixed z-50 top-[133px] left-2 p-2 rounded-full bg-black/40 backdrop-blur-xl border border-white/10 hover:bg-black/50 transition-colors duration-300"
         >
           <Menu className="w-6 h-6 text-primary" />
         </button>
@@ -79,7 +79,7 @@ export const Navigation = ({ className }) => {
             <PlusIcon className= {`${ !isMobile ? "w-8 h-8 text-white hover:hidden" : "hidden"}`}  />
           </div>
 
-            <span className="whitespace-nowrap text-2xl mt-10 md:mb-12 mb-1 md:opacity-0 md:group-hover/sidebar:opacity-100 transition-opacity duration-500">
+            <span className="whitespace-nowrap text-2xl mt-12 md:mt-10 md:mb-12 mb-1 md:opacity-0 md:group-hover/sidebar:opacity-100 transition-opacity duration-500">
               Create Data
             </span>
           </div>

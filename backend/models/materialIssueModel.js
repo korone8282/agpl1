@@ -62,6 +62,8 @@ const materialIssueItemSchema = new mongoose.Schema({
             grnNumber: { type: String, default: '' },
             lotNumber: { type: String, default: '' },
             quantity: { type: Number, required: true },
+            enteredQuantity: { type: Number, default: null },
+            enteredUnit: { type: String, default: '' },
             rate: { type: Number, default: 0 }
         }
     ],

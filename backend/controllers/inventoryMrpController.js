@@ -137,10 +137,26 @@ const buildActiveGrnsMap = async (materialsList = []) => {
         }
 
         const activeList = [];
+        const matFallbackWt =
+            Number(mat.unitWeightKg) > 0
+                ? Number(mat.unitWeightKg)
+                : Array.isArray(mat.unitWeightVariants) && Number(mat.unitWeightVariants[0]) > 0
+                ? Number(mat.unitWeightVariants[0])
+                : null;
         for (let i = 0; i < rawEntries.length; i++) {
             const rem = resolvedByIndex[i];
             if (rem > 0) {
                 const e = rawEntries[i];
+                let resolvedEnteredUnit = String(e.enteredUnit || '').trim();
+                if (!resolvedEnteredUnit && e.reason) {
+                    const noteMatch = String(e.reason).match(/\(\s*[\d.,]+\s+([a-zA-Z]+)\s+(?:for|@)/i);
+                    if (noteMatch && noteMatch[1]) {
+                        resolvedEnteredUnit = normalizeUnit(noteMatch[1]);
+                    }
+                }
+                if (!resolvedEnteredUnit) {
+                    resolvedEnteredUnit = e.unit || mat.baseUnit || 'kg';
+                }
                 activeList.push({
                     ledgerId: String(e._id),
                     grnNumber: (e.grnNumber || '').trim() || (e.lotNumber || '').trim() || 'GRN',
@@ -148,7 +164,8 @@ const buildActiveGrnsMap = async (materialsList = []) => {
                     remainingQty: rem,
                     initialQty: Number(e.quantity) || 0,
                     unit: e.unit || mat.baseUnit || 'kg',
-                    unitWeightKg: e.unitWeightKg || null,
+                    enteredUnit: resolvedEnteredUnit,
+                    unitWeightKg: Number(e.unitWeightKg) > 0 ? Number(e.unitWeightKg) : matFallbackWt,
                     rate: Number(e.rate) || 0,
                     expiryDate: e.expiryDate || null,
                     createdAt: e.createdAt
@@ -1466,6 +1483,8 @@ exports.recordGRN = async (req, res) => {
                 remainingQuantity: qty,
                 balanceAfter: newStock,
                 unit: rawMat.baseUnit,
+                enteredUnit: normalizeUnit(qtyUnit),
+                enteredQuantity: rawQty,
                 unitWeightKg: itemVariantWeightKg,
                 rate: rate,
                 totalAmount: totalAmount,
@@ -3097,7 +3116,7 @@ exports.createMaterialIssue = async (req, res) => {
         const parsedIssueDate = issueDate ? parseDateSafe(issueDate) : parseDateSafe(new Date().toISOString().slice(0, 10));
         const autoIssueNumber = await generateSequentialIssueNumber(parsedIssueDate);
         const processedItems = [];
-        const allActiveMats = await RawMaterial.find({ isActive: true }).select('_id currentStock baseUnit').lean();
+        const allActiveMats = await RawMaterial.find({ isActive: true }).select('_id currentStock baseUnit unitWeightKg unitWeightVariants').lean();
         const activeGrnsMap = await buildActiveGrnsMap(allActiveMats);
 
         let resolvedBuyer = buyerName || '';
@@ -3214,6 +3233,11 @@ exports.createMaterialIssue = async (req, res) => {
                             grnNumber: usedGrnNo,
                             lotNumber: usedLotNo,
                             quantity: allocQty,
+                            enteredQuantity:
+                                alloc.enteredQuantity !== undefined && alloc.enteredQuantity !== null && Number(alloc.enteredQuantity) > 0
+                                    ? parseFloat(Number(alloc.enteredQuantity).toFixed(4))
+                                    : null,
+                            enteredUnit: alloc.enteredUnit ? String(alloc.enteredUnit).trim() : '',
                             rate: usedRate
                         });
                     }
