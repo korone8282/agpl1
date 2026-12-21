@@ -92,8 +92,8 @@ try {
 
      const existData = await Data.find({
         createdAt: { $gte: start, $lte: end },
-        sectionMain:section,
-        dayTime:dayTime
+        sectionMain: new RegExp(`^${String(section || '').trim()}$`, 'i'),
+        dayTime: new RegExp(`^${String(dayTime || 'Day').trim()}$`, 'i')
     });
 
         if(existData.length){

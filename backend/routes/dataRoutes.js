@@ -1,6 +1,11 @@
 const express = require('express');
 const router = express.Router();
-const {authorization, authorizeRoles} = require('../middlewares/authorization');
+const {authorization, authAdmin, authorizeRoles} = require('../middlewares/authorization');
+const {
+    deduplicateDailyData,
+    startDailyDataDedupeScheduler,
+    catchUpDailyDedupeMiddleware
+} = require('../utils/dailyDataDedupeJob');
 const { createData,
         deleteData,
         readData, 
@@ -16,6 +21,13 @@ const { createData,
         getPouchMatchBatchSuggestions,
         getFGStock } = require('../controllers/dailyData');
 
+startDailyDataDedupeScheduler();
+
+router.use(catchUpDailyDedupeMiddleware);
+router.post("/deduplicate", authorization, authAdmin, async (req, res) => {
+    const result = await deduplicateDailyData('MANUAL_ADMIN');
+    return res.status(200).json(result);
+});
 router.get("/app-year", getAppYear);
 router.put("/app-year", authorization, authorizeRoles('Admin', 'Manager'), updateAppYear);
 router.get("/fg-stock", getFGStock);
