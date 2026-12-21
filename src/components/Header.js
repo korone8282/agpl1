@@ -4,7 +4,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import ProfileMenu from './ProfileMenu';
 import { Settings, Home, SquareSigma, Bot, CalendarCog, Lock, X, ShieldCheck } from "lucide-react";
 import { format } from "date-fns";
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { Calculator } from './Calculator';
 import { AiAssistant } from './AiAssistant';
 import { BASE_URL, DATA_URL } from '../redux/Utils/constants';
@@ -27,7 +27,10 @@ const Header = () => {
   const profileMenuRef = useRef(null);
 
   const navigate = useNavigate();
+  const location = useLocation();
   const dispatch = useDispatch();
+
+  const isSignUpPage = location.pathname.toLowerCase() === '/signup';
 
   const {userinfo} = useSelector(state=>state.auth);
   const activeYear = useSelector(state => state.data?.year) || 2026;
@@ -308,13 +311,21 @@ const Header = () => {
                   <div className="flex gap-3 items-center">
                     <Link
                       to="/Login"
-                      className="px-5 py-2 text-sm font-semibold text-primary border border-primary/50 rounded-xl hover:bg-primary hover:text-black transition-all shadow-sm"
+                      className={`px-5 py-2 text-sm font-semibold rounded-xl transition-all ${
+                        !isSignUpPage
+                          ? "text-black bg-primary hover:bg-amber-400 shadow-lg shadow-primary/20"
+                          : "text-primary border border-primary/50 hover:bg-primary hover:text-black shadow-sm"
+                      }`}
                     >
                       Login
                     </Link>
                     <Link
                       to="/SignUp"
-                      className="px-5 py-2 text-sm font-semibold text-black bg-primary rounded-xl hover:bg-amber-400 transition-all shadow-lg shadow-primary/20"
+                      className={`px-5 py-2 text-sm font-semibold rounded-xl transition-all ${
+                        isSignUpPage
+                          ? "text-black bg-primary hover:bg-amber-400 shadow-lg shadow-primary/20"
+                          : "text-primary border border-primary/50 hover:bg-primary hover:text-black shadow-sm"
+                      }`}
                     >
                       Sign Up
                     </Link>

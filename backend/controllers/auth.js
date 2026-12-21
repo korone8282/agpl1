@@ -128,8 +128,7 @@ try {
         isAdmin:adminFlag,
         role:resolvedRole,
     },
-    process.env.JWT_SECRET,
-    {expiresIn:"3h"}
+    process.env.JWT_SECRET
     );
 
     existUser = existUser.toObject();
@@ -276,8 +275,7 @@ exports.googleLogin = async(req,res) =>{
                                     isAdmin:adminFlag,
                                     role:resolvedRole,
                                 },
-                                process.env.JWT_SECRET,
-                                {expiresIn:"3h"}
+                                process.env.JWT_SECRET
                                 );
                 
             existUser = existUser.toObject();
@@ -335,8 +333,7 @@ exports.login = async(req,res) =>{
                 isAdmin:adminFlag,
                 role:resolvedRole,
             },
-            process.env.JWT_SECRET,
-            {expiresIn:"3h"}
+            process.env.JWT_SECRET
             );
 
             existUser = existUser.toObject();
