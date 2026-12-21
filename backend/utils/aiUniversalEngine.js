@@ -2453,6 +2453,259 @@ async function handleUniversalDeepSearch(q, allProducts, activeYear, timeframe, 
   return { intent: 'UNIVERSAL_SEARCH', answer, contextData, foundAnything: true };
 }
 
+// ============================================================================
+// 13B. MISSING / UNLOGGED SHIFT DATA & COVERAGE AUDIT (Kitchen / Filling / Dispatch)
+// ============================================================================
+async function handleMissingShiftData(q, activeYear, timeframe) {
+  const qLower = String(q || '').toLowerCase();
+  const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const ALL_SECTIONS = ['Kitchen', 'Filling', 'Dispatch'];
+
+  // 1. Detect requested section(s)
+  const asksFilling = /\bfill(?:ing|ed)?\b/i.test(qLower);
+  const asksKitchen = /\bkitchen\b/i.test(qLower);
+  const asksDispatch = /\bdispatch(?:ed|ing)?\b/i.test(qLower);
+
+  // Detect explicit cross-section gap queries like "kitchen logged but filling missing" or "kitchen data without filling"
+  let requiredPresentSection = null;
+  let targetSections = [];
+  const crossGapMatch =
+    qLower.match(/\b(kitchen|filling|dispatch)\b[^.!?\n]*\b(?:but|and|yet)\b[^.!?\n]*\b(?:missing|no|not\s+logged|not\s+entered|without|absent|blank|empty)\b[^.!?\n]*\b(kitchen|filling|dispatch)\b/i) ||
+    qLower.match(/\b(kitchen|filling|dispatch)\b[^.!?\n]*\bwithout\b[^.!?\n]*\b(kitchen|filling|dispatch)\b/i);
+
+  if (crossGapMatch && crossGapMatch[1].toLowerCase() !== crossGapMatch[2].toLowerCase()) {
+    const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+    requiredPresentSection = cap(crossGapMatch[1]);
+    targetSections = [cap(crossGapMatch[2])];
+  } else {
+    if (asksKitchen) targetSections.push('Kitchen');
+    if (asksFilling) targetSections.push('Filling');
+    if (asksDispatch) targetSections.push('Dispatch');
+    if (targetSections.length === 0) targetSections = [...ALL_SECTIONS];
+  }
+
+  // 2. Detect requested shift(s)
+  const asksDayOnly = /\bday\s+shift\b/i.test(qLower) && !/\bnight\b/i.test(qLower);
+  const asksNightOnly = /\bnight\s+shift\b/i.test(qLower) && !/\bday\b/i.test(qLower);
+  const targetShifts = asksDayOnly ? ['Day'] : asksNightOnly ? ['Night'] : ['Day', 'Night'];
+
+  // 3. Determine date range (default to current month up to today when no explicit timeframe given)
+  const now = new Date();
+  const todayUtcEnd = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999));
+
+  let startDate;
+  let endDate;
+  let rangeLabel;
+
+  if (timeframe && timeframe.hasExplicitTimeframe && timeframe.start && timeframe.end) {
+    startDate = new Date(Date.UTC(
+      timeframe.start.getUTCFullYear(),
+      timeframe.start.getUTCMonth(),
+      timeframe.start.getUTCDate(),
+      0, 0, 0, 0
+    ));
+    endDate = new Date(Date.UTC(
+      timeframe.end.getUTCFullYear(),
+      timeframe.end.getUTCMonth(),
+      timeframe.end.getUTCDate(),
+      23, 59, 59, 999
+    ));
+    rangeLabel = timeframe.label;
+  } else {
+    const y = Number(activeYear) || now.getFullYear();
+    const m = now.getMonth();
+    startDate = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0));
+    endDate = new Date(Date.UTC(y, m + 1, 0, 23, 59, 59, 999));
+    rangeLabel = `${MONTH_NAMES[m]} ${y}`;
+  }
+
+  let cappedAtToday = false;
+  const fullRangeEnd = new Date(endDate.getTime());
+  if (endDate > todayUtcEnd && startDate <= todayUtcEnd) {
+    endDate = todayUtcEnd;
+    cappedAtToday = true;
+  }
+
+  // Build ordered list of calendar dates in [startDate, endDate]
+  const calendarDates = [];
+  const cursor = new Date(startDate.getTime());
+  while (cursor <= endDate && calendarDates.length < 366) {
+    const iso = cursor.toISOString().slice(0, 10);
+    calendarDates.push({
+      iso,
+      day: cursor.getUTCDate(),
+      weekday: WEEKDAYS[cursor.getUTCDay()],
+      display: `${String(cursor.getUTCDate()).padStart(2, '0')} ${MONTH_NAMES[cursor.getUTCMonth()].slice(0, 3)} ${cursor.getUTCFullYear()} (${WEEKDAYS[cursor.getUTCDay()]})`
+    });
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  // 4. Query Data documents in range
+  const docs = await Data.find(
+    { createdAt: { $gte: startDate, $lte: endDate } },
+    'sectionMain dayTime createdAt dataList.productName'
+  ).lean();
+
+  // Map: `${iso}|||${shift}` -> Set of non-empty sections logged
+  const loggedMap = new Map();
+  const normalizeSection = (raw) => {
+    const s = String(raw || '').trim().toLowerCase();
+    if (s === 'kitchen') return 'Kitchen';
+    if (s === 'filling') return 'Filling';
+    if (s === 'dispatch') return 'Dispatch';
+    return null;
+  };
+  const normalizeShift = (raw) =>
+    String(raw || 'Day').trim().toLowerCase() === 'night' ? 'Night' : 'Day';
+
+  docs.forEach((doc) => {
+    if (!doc.createdAt || !Array.isArray(doc.dataList) || doc.dataList.length === 0) return;
+    const sec = normalizeSection(doc.sectionMain);
+    if (!sec) return;
+    const iso = new Date(doc.createdAt).toISOString().slice(0, 10);
+    const shift = normalizeShift(doc.dayTime);
+    const key = `${iso}|||${shift}`;
+    if (!loggedMap.has(key)) loggedMap.set(key, new Set());
+    loggedMap.get(key).add(sec);
+  });
+
+  // 5. Evaluate every (date, shift) slot
+  const missingSlots = [];
+  const loggedSlots = [];
+  let totalSlotsChecked = 0;
+
+  for (const dInfo of calendarDates) {
+    for (const shift of targetShifts) {
+      totalSlotsChecked += 1;
+      const key = `${dInfo.iso}|||${shift}`;
+      const presentSet = loggedMap.get(key) || new Set();
+
+      if (requiredPresentSection && !presentSet.has(requiredPresentSection)) {
+        continue;
+      }
+
+      const missingSecs = targetSections.filter((s) => !presentSet.has(s));
+      const otherLogged = ALL_SECTIONS.filter((s) => !targetSections.includes(s) && presentSet.has(s));
+      const presentTargetSecs = targetSections.filter((s) => presentSet.has(s));
+
+      if (missingSecs.length > 0) {
+        const plantRanInOtherSection = otherLogged.length > 0 || presentTargetSecs.length > 0;
+        missingSlots.push({
+          date: dInfo.iso,
+          displayDate: dInfo.display,
+          weekday: dInfo.weekday,
+          shift,
+          missingSections: missingSecs,
+          otherSectionsLogged: [...presentTargetSecs, ...otherLogged],
+          priorityGap: plantRanInOtherSection,
+          status: plantRanInOtherSection ? 'Likely Missed (Other section logged)' : 'No shift logged (Idle / Off)'
+        });
+      } else {
+        loggedSlots.push({
+          date: dInfo.iso,
+          displayDate: dInfo.display,
+          shift,
+          sectionsLogged: Array.from(presentSet)
+        });
+      }
+    }
+  }
+
+  const missingDayCount = missingSlots.filter((s) => s.shift === 'Day').length;
+  const missingNightCount = missingSlots.filter((s) => s.shift === 'Night').length;
+  const priorityGaps = missingSlots.filter((s) => s.priorityGap);
+  const idleSlots = missingSlots.filter((s) => !s.priorityGap);
+
+  const sectionTitle =
+    targetSections.length === 1
+      ? targetSections[0]
+      : targetSections.length === 3
+      ? 'All Sections (Kitchen, Filling & Dispatch)'
+      : targetSections.join(' & ');
+
+  const scanRangeStr = calendarDates.length > 0
+    ? `${calendarDates[0].display.split(' (')[0]} – ${calendarDates[calendarDates.length - 1].display.split(' (')[0]}`
+    : rangeLabel;
+
+  const contextData = {
+    rangeLabel,
+    scanRange: scanRangeStr,
+    cappedAtToday,
+    fullRangeEnd: fullRangeEnd.toISOString().slice(0, 10),
+    targetSections,
+    targetShifts,
+    requiredPresentSection,
+    daysChecked: calendarDates.length,
+    totalSlotsChecked,
+    loggedSlotsCount: loggedSlots.length,
+    missingSlotsCount: missingSlots.length,
+    missingDayCount,
+    missingNightCount,
+    priorityGapsCount: priorityGaps.length,
+    idleSlotsCount: idleSlots.length,
+    missingSlots,
+    loggedDatesSummary: loggedSlots.map((s) => `${s.date} (${s.shift})`)
+  };
+
+  let answer = `### 📅 Missing ${sectionTitle} Data — Date & Shift Audit (${rangeLabel})\n\n`;
+  answer += `Scanned **${scanRangeStr}** (${calendarDates.length} day${calendarDates.length === 1 ? '' : 's'} × ${targetShifts.join(' & ')} shift = **${totalSlotsChecked}** shift slots)`;
+  if (cappedAtToday) {
+    answer += ` *(up to today; future dates excluded)*`;
+  }
+  answer += `.\n`;
+  if (requiredPresentSection) {
+    answer += `Filter: Only showing slots where **${requiredPresentSection}** was logged but **${targetSections.join(', ')}** is missing.\n`;
+  }
+  answer += `\n`;
+
+  if (calendarDates.length === 0) {
+    answer += `⚠️ The requested date range (**${rangeLabel}**) is entirely in the future, so no missing shift data can be evaluated yet.\n`;
+    return { intent: 'MISSING_SHIFT_DATA', answer, contextData };
+  }
+
+  answer += `- ✅ **Logged Shifts:** **${loggedSlots.length} / ${totalSlotsChecked}**\n`;
+  answer += `- ❌ **Missing Shifts:** **${missingSlots.length}** *(☀️ Day: **${missingDayCount}** | 🌙 Night: **${missingNightCount}**)*\n`;
+  if (missingSlots.length > 0) {
+    answer += `- 🔴 **Priority Gaps (Other section logged in same shift):** **${priorityGaps.length}**\n`;
+    answer += `- ⚪ **No Plant Activity (All sections empty):** **${idleSlots.length}**\n\n`;
+  } else {
+    answer += `\n> 🟢 **100% Complete!** Every **${targetShifts.join(' & ')}** shift in **${scanRangeStr}** has **${sectionTitle}** data logged.\n`;
+    return { intent: 'MISSING_SHIFT_DATA', answer, contextData };
+  }
+
+  if (targetSections.length === 1) {
+    answer += `| # | Date | Shift | Other Sections Logged | Status |\n`;
+    answer += `| :---: | :--- | :---: | :--- | :--- |\n`;
+    missingSlots.slice(0, 100).forEach((s, i) => {
+      const otherStr = s.otherSectionsLogged.length > 0 ? s.otherSectionsLogged.join(', ') : 'None';
+      const badge = s.priorityGap ? '🔴 Likely Missed' : '⚪ Idle / Off';
+      answer += `| ${i + 1} | **${s.displayDate}** | \`${s.shift}\` | ${otherStr} | ${badge} |\n`;
+    });
+  } else {
+    answer += `| # | Date | Shift | Missing Section(s) | Logged Section(s) | Status |\n`;
+    answer += `| :---: | :--- | :---: | :--- | :--- | :--- |\n`;
+    missingSlots.slice(0, 100).forEach((s, i) => {
+      const otherStr = s.otherSectionsLogged.length > 0 ? s.otherSectionsLogged.join(', ') : 'None';
+      const badge = s.priorityGap ? '🔴 Partial Gap' : '⚪ Idle / Off';
+      answer += `| ${i + 1} | **${s.displayDate}** | \`${s.shift}\` | **${s.missingSections.join(', ')}** | ${otherStr} | ${badge} |\n`;
+    });
+  }
+
+  if (missingSlots.length > 100) {
+    answer += `\n*Showing first 100 of ${missingSlots.length} missing shift slots. Narrow by month or shift (Day / Night) for the full breakdown.*\n`;
+  }
+
+  if (priorityGaps.length > 0) {
+    const gapPreview = priorityGaps
+      .slice(0, 12)
+      .map((g) => `**${g.displayDate} — ${g.shift}**`)
+      .join(', ');
+    answer += `\n> 🔴 **Immediate Attention (Other sections ran on these shifts):** ${gapPreview}${priorityGaps.length > 12 ? ` *(+${priorityGaps.length - 12} more)*` : ''}\n`;
+  }
+
+  return { intent: 'MISSING_SHIFT_DATA', answer, contextData };
+}
+
 module.exports = {
   parsePackSizeKg,
   getMonthPouchesForYear,
@@ -2473,5 +2726,6 @@ module.exports = {
   handleIncomingOrdersAndPOs,
   handleRecipeBomAndCosting,
   handleAnalyticsAndExecutive,
+  handleMissingShiftData,
   handleUniversalDeepSearch
 };

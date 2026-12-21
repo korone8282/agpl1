@@ -28,6 +28,7 @@ const {
   handleIncomingOrdersAndPOs,
   handleRecipeBomAndCosting,
   handleAnalyticsAndExecutive,
+  handleMissingShiftData,
   handleUniversalDeepSearch
 } = require('../utils/aiUniversalEngine');
 
@@ -113,18 +114,18 @@ const MONTH_NAMES = [
 ];
 
 const MONTH_PATTERNS = [
-  { idx: 0, regex: /\bjan(?:uary)?\b/i },
-  { idx: 1, regex: /\bfeb(?:ruary)?\b/i },
+  { idx: 0, regex: /\bjan(?:u?a?ry)?\b/i },
+  { idx: 1, regex: /\bfeb(?:r?u?a?ry)?\b/i },
   { idx: 2, regex: /\bmar(?:ch)?\b/i },
   { idx: 3, regex: /\bapr(?:il)?\b/i },
   { idx: 4, regex: /\b(?:in\s+may|for\s+may|may\s+month|may\s+202\d)\b/i },
   { idx: 5, regex: /\bjun(?:e)?\b/i },
   { idx: 6, regex: /\bjul(?:y)?\b/i },
-  { idx: 7, regex: /\baug(?:ust)?\b/i },
-  { idx: 8, regex: /\bsep(?:t(?:ember)?)?\b/i },
-  { idx: 9, regex: /\boct(?:ober)?\b/i },
-  { idx: 10, regex: /\bnov(?:ember)?\b/i },
-  { idx: 11, regex: /\bdec(?:ember)?\b/i }
+  { idx: 7, regex: /\baug(?:u?st)?\b/i },
+  { idx: 8, regex: /\bsep(?:t(?:e?m?e?b[ea]?r)?)?\b/i },
+  { idx: 9, regex: /\boct(?:o?b[ea]?r)?\b/i },
+  { idx: 10, regex: /\bnov(?:e?m?e?b[ea]?r)?\b/i },
+  { idx: 11, regex: /\bdec(?:e?m?e?b[ea]?r)?\b/i }
 ];
 
 // Helper: parse date ranges (supports today, yesterday, last N days, last week, named months like Sept, specific dates)
@@ -1575,7 +1576,7 @@ async function callGeminiIfAvailable(userQuery, retrievedContext, learnedRules, 
 You have live access to ALL AGPL factory databases: Kitchen, Filling, Dispatch, Costing, Production Goals, Monthly Pack-Size Reports, Buyer Data, Export & Domestic Containers (Active + Dispatched History), Day vs Night Shift Analytics, Pouch Stock (Exclusive & Universal with cross-year carryover), Pouch Match & Batch Code Traceability (AGYYMDD format), FG Stock, Filling List, Raw Materials & Unit Variants, GRN Audit Trail & Per-GRN Stock Lots, Perishable/FEFO Expiry Alerts, Recipe Master & BOM (By Batch / By Yield / By Pouches / By Ingredient Constraint + Live RM Costing), Kitchen Material Issues (ISS-MMDD01), Kitchen Variance Tracker, Purchase Planner (MRP), Production Orders, Master Buyer Orders, Incoming Material Orders, and Supplier Purchase Orders.
 ${rulesSection}
 Answer the user's question directly, accurately, and concisely using GitHub-flavored Markdown (tables, bolding, bullet points, exact numbers).
-Always ground every fact and calculation strictly in the provided LIVE FACTORY DATA CONTEXT. Perform any requested arithmetic, comparisons, ratios, percentages, or summaries cleanly. Never invent missing database numbers.`;
+Always ground every fact and calculation strictly in the provided LIVE FACTORY DATA CONTEXT. Perform any requested arithmetic, comparisons, ratios, percentages, or summaries cleanly. Never invent missing database numbers. When listing missing dates/shifts or audit records, include every entry from the context without skipping or abbreviating rows.`;
 
     const promptPayload = {
       contents: [
@@ -1999,6 +2000,32 @@ exports.chatWithAi = async (req, res) => {
         answer += `2. Update purchase rates and stock counts in **[Raw Material Ledger](/raw-materials)**.\n`;
         answer += `3. You can teach the AI custom tolerances anytime (e.g. *"Accept variance up to 12%"* or *"Max pouches per shift is 30000"*).`;
       }
+    }
+
+    // 4A. MISSING / UNLOGGED SHIFT DATA & COVERAGE AUDIT (Date + Shift Gaps)
+    else if (
+      (
+        /\b(missing|unlogged|not\s+(?:been\s+)?(?:logged|entered|uploaded|filled|submitted|recorded|added|present)|n't\s+(?:been\s+)?(?:logged|entered|uploaded|filled|submitted|recorded|added|present)|no\s+(?:filling|kitchen|dispatch|shift)?\s*data|no\s+entr(?:y|ies)|without\s+(?:filling|kitchen|dispatch|data)|skipped|blank|empty|absent|pending\s+(?:shift|filling|kitchen|dispatch|data|entries)|missed|gaps?|left\s+out)\b/i.test(qLower) &&
+        /\b(date|dates|day|days|shift|shifts|filling|kitchen|dispatch|data|entry|entries|log|logs|month|week|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i.test(qLower) &&
+        !qLower.includes('raw material') &&
+        !qLower.includes('purchase rate') &&
+        !qLower.includes('recipe') &&
+        !qLower.includes('bom') &&
+        !qLower.includes('pouch stock') &&
+        !qLower.includes('container')
+      ) ||
+      /\b(which|what|show|list|find|tell)\b.*\b(dates?|days?|shifts?)\b.*\b(missing|no\s+data|not\s+logged|not\s+entered|n't\s+logged|empty|skipped|without)\b/i.test(qLower) ||
+      /\b(shift|data)\s+(coverage|completeness|gaps?)\b/i.test(qLower)
+    ) {
+      const resObj = await handleMissingShiftData(q, activeYear, timeframe);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
     }
 
     // 4B. BATCH CODE TRACEABILITY & POUCH MATCH RECONCILIATION

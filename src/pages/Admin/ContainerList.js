@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { useSelector } from 'react-redux';
 import { EXPORT_URL } from '../../redux/Utils/constants';
@@ -66,7 +67,17 @@ const ContainerList = () => {
   const [historyMonth, setHistoryMonth] = useState('');
   const [historyBuyer, setHistoryBuyer] = useState('');
   const [historyProduct, setHistoryProduct] = useState('');
+  const [isMobileView, setIsMobileView] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
   const historyPopoverRef = useRef(null);
+  const deleteConfirmRef = useRef(null);
+
+  useEffect(() => {
+    const onResize = () => setIsMobileView(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const [info] = useState({
     start: new Date(new Date().setDate(new Date().getDate() - 60)).toISOString().split('T')[0],
@@ -116,20 +127,37 @@ const ContainerList = () => {
 
   useEffect(() => {
     const handleOutside = (e) => {
+      if (isMobileView) return;
+      if (deleteConfirmRef.current && deleteConfirmRef.current.contains(e.target)) {
+        return;
+      }
       if (historyPopoverRef.current && !historyPopoverRef.current.contains(e.target)) {
         setShowHistoryPopover(false);
         setDeleteConfirm(null);
       }
     };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        if (deleteConfirm) {
+          setDeleteConfirm(null);
+        } else {
+          setShowHistoryPopover(false);
+        }
+      }
+    };
     if (showHistoryPopover) {
-      document.addEventListener('mousedown', handleOutside);
-      document.addEventListener('touchstart', handleOutside);
+      window.addEventListener('keydown', handleEsc);
+      if (!isMobileView) {
+        document.addEventListener('mousedown', handleOutside);
+        document.addEventListener('touchstart', handleOutside);
+      }
     }
     return () => {
+      window.removeEventListener('keydown', handleEsc);
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('touchstart', handleOutside);
     };
-  }, [showHistoryPopover]);
+  }, [showHistoryPopover, isMobileView, deleteConfirm]);
 
   const handleOpenDeleteConfirm = (item, e) => {
     e.stopPropagation();
@@ -366,16 +394,16 @@ const ContainerList = () => {
                     <History className="w-4 h-4" />
                   </button>
 
-                  {showHistoryPopover && (
-                    <>
+                  {showHistoryPopover && (() => {
+                    const historyBoxContent = (
                       <div
-                        onClick={() => {
-                          setShowHistoryPopover(false);
-                          setDeleteConfirm(null);
-                        }}
-                        className="fixed inset-0 bg-black/70 z-40 sm:hidden"
-                      />
-                      <div className="fixed inset-x-3 top-20 bottom-4 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-[660px] sm:max-w-[calc(100vw-2rem)] sm:max-h-[75vh] flex flex-col z-50 bg-[#111115] border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
+                        onClick={(e) => e.stopPropagation()}
+                        className={
+                          isMobileView
+                            ? "w-full max-w-[440px] max-h-[74vh] flex flex-col bg-[#111115] border border-white/15 rounded-2xl shadow-2xl overflow-hidden text-white"
+                            : "absolute right-0 top-full mt-2 w-[660px] max-w-[calc(100vw-2rem)] max-h-[75vh] flex flex-col z-50 bg-[#111115] border border-white/15 rounded-2xl shadow-2xl overflow-hidden text-white"
+                        }
+                      >
                         <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-[#16161b] shrink-0">
                           <div className="flex items-center gap-2 min-w-0">
                             <History className="w-4 h-4 text-primary shrink-0" />
@@ -392,7 +420,8 @@ const ContainerList = () => {
                               setShowHistoryPopover(false);
                               setDeleteConfirm(null);
                             }}
-                            className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                            title="Close"
                           >
                             <X className="w-4 h-4" />
                           </button>
@@ -477,13 +506,13 @@ const ContainerList = () => {
                           </div>
                         </div>
 
-                        <div className="overflow-y-auto overflow-x-auto flex-1">
+                        <div className="overflow-y-auto overflow-x-auto flex-1 min-h-0">
                           {loadingHistory ? (
                             <div className="py-10 flex justify-center">
                               <Loader />
                             </div>
                           ) : filteredHistory.length === 0 ? (
-                            <div className="py-10 px-4 text-center text-xs text-zinc-500 font-mono">
+                            <div className="py-8 px-4 text-center text-xs text-zinc-500 font-mono">
                               No dispatched containers found.
                             </div>
                           ) : (
@@ -498,155 +527,175 @@ const ContainerList = () => {
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-white/5">
-                              {filteredHistory.map((item, idx) => {
-                                const isExp = expandedHistoryId === item._id;
-                                const sortedList = (item.list || [])
-                                  .slice()
-                                  .sort((a, b) => {
-                                    const bComp = (a.buyerName || "").localeCompare(b.buyerName || "");
-                                    if (bComp !== 0) return bComp;
-                                    return (a.productName || "").localeCompare(b.productName || "");
-                                  });
-                                return (
-                                  <React.Fragment key={item._id || idx}>
-                                    <tr
-                                      onClick={() => setExpandedHistoryId(isExp ? null : item._id)}
-                                      className={`cursor-pointer transition-colors ${
-                                        isExp ? "bg-primary/10 hover:bg-primary/15" : "hover:bg-white/5"
-                                      }`}
-                                    >
-                                      <td className="py-2.5 px-3 font-mono text-zinc-400">
-                                        <div className="flex items-center gap-1">
-                                          {isExp ? (
-                                            <ChevronDown className="w-3.5 h-3.5 text-primary shrink-0" />
-                                          ) : (
-                                            <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                                          )}
-                                          <span>{idx + 1}</span>
-                                        </div>
-                                      </td>
-                                      <td className="py-2.5 px-3 font-bold text-white font-mono">
-                                        {item.name}
-                                      </td>
-                                      <td className="py-2.5 px-3">
-                                        <span
-                                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase ${
-                                            (item.type || "Export").toLowerCase() === "domestic"
-                                              ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20"
-                                              : "bg-blue-500/10 text-blue-400 border border-blue-500/20"
-                                          }`}
-                                        >
-                                          {item.type || "Export"}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-3 text-right font-mono text-emerald-400">
-                                        {formatDateDMY(item.dispatchedAt || item.createdAt)}
-                                      </td>
-                                      <td
-                                        className="py-2.5 px-2 text-center"
-                                        onClick={(e) => e.stopPropagation()}
+                                {filteredHistory.map((item, idx) => {
+                                  const isExp = expandedHistoryId === item._id;
+                                  const sortedList = (item.list || [])
+                                    .slice()
+                                    .sort((a, b) => {
+                                      const bComp = (a.buyerName || "").localeCompare(b.buyerName || "");
+                                      if (bComp !== 0) return bComp;
+                                      return (a.productName || "").localeCompare(b.productName || "");
+                                    });
+                                  return (
+                                    <React.Fragment key={item._id || idx}>
+                                      <tr
+                                        onClick={() => setExpandedHistoryId(isExp ? null : item._id)}
+                                        className={`cursor-pointer transition-colors ${
+                                          isExp ? "bg-primary/10 hover:bg-primary/15" : "hover:bg-white/5"
+                                        }`}
                                       >
-                                        <button
-                                          type="button"
-                                          onClick={(e) => handleOpenDeleteConfirm(item, e)}
-                                          disabled={deletingHistoryId === item._id}
-                                          className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
-                                            deleteConfirm?.item?._id === item._id
-                                              ? "bg-rose-500/25 text-rose-300"
-                                              : "text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
-                                          }`}
-                                          title="Delete from history"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      </td>
-                                    </tr>
-
-                                    {isExp && (
-                                      <tr className="bg-black/70">
-                                        <td colSpan={5} className="p-2.5">
-                                          <div className="rounded-xl border border-white/10 overflow-hidden bg-[#0a0a0c]">
-                                            <table className="w-full text-left border-collapse text-[11px]">
-                                              <thead>
-                                                <tr className="bg-white/5 border-b border-white/10 text-zinc-400 font-mono">
-                                                  <th className="py-2 px-3 w-12">S.No</th>
-                                                  <th className="py-2 px-3">Buyer Name</th>
-                                                  <th className="py-2 px-3">Product Name</th>
-                                                  <th className="py-2 px-3 text-right">Pouches</th>
-                                                </tr>
-                                              </thead>
-                                              <tbody className="divide-y divide-white/5">
-                                                {sortedList.length === 0 ? (
-                                                  <tr>
-                                                    <td colSpan={4} className="py-3 text-center text-zinc-500 font-mono">
-                                                      No items in manifest
-                                                    </td>
-                                                  </tr>
-                                                ) : (
-                                                  sortedList.map((row, rIdx) => (
-                                                    <tr key={rIdx} className="hover:bg-white/[0.03]">
-                                                      <td className="py-1.5 px-3 font-mono text-zinc-500">{rIdx + 1}</td>
-                                                      <td className="py-1.5 px-3 text-zinc-300">{row.buyerName || "—"}</td>
-                                                      <td className="py-1.5 px-3 text-white font-medium">{row.productName || "—"}</td>
-                                                      <td className="py-1.5 px-3 text-right font-mono font-bold text-primary">
-                                                        {(Number(row.pouch) || 0).toLocaleString()}
-                                                      </td>
-                                                    </tr>
-                                                  ))
-                                                )}
-                                              </tbody>
-                                            </table>
+                                        <td className="py-2.5 px-3 font-mono text-zinc-400">
+                                          <div className="flex items-center gap-1">
+                                            {isExp ? (
+                                              <ChevronDown className="w-3.5 h-3.5 text-primary shrink-0" />
+                                            ) : (
+                                              <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                                            )}
+                                            <span>{idx + 1}</span>
                                           </div>
                                         </td>
+                                        <td className="py-2.5 px-3 font-bold text-white font-mono">
+                                          {item.name}
+                                        </td>
+                                        <td className="py-2.5 px-3">
+                                          <span
+                                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase ${
+                                              (item.type || "Export").toLowerCase() === "domestic"
+                                                ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20"
+                                                : "bg-blue-500/10 text-blue-400 border border-blue-500/20"
+                                            }`}
+                                          >
+                                            {item.type || "Export"}
+                                          </span>
+                                        </td>
+                                        <td className="py-2.5 px-3 text-right font-mono text-emerald-400">
+                                          {formatDateDMY(item.dispatchedAt || item.createdAt)}
+                                        </td>
+                                        <td
+                                          className="py-2.5 px-2 text-center"
+                                          onClick={(e) => e.stopPropagation()}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={(e) => handleOpenDeleteConfirm(item, e)}
+                                            disabled={deletingHistoryId === item._id}
+                                            className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                              deleteConfirm?.item?._id === item._id
+                                                ? "bg-rose-500/25 text-rose-300"
+                                                : "text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
+                                            }`}
+                                            title="Delete from history"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </td>
                                       </tr>
-                                    )}
-                                  </React.Fragment>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        )}
+
+                                      {isExp && (
+                                        <tr className="bg-black/70">
+                                          <td colSpan={5} className="p-2.5">
+                                            <div className="rounded-xl border border-white/10 overflow-hidden bg-[#0a0a0c]">
+                                              <table className="w-full text-left border-collapse text-[11px]">
+                                                <thead>
+                                                  <tr className="bg-white/5 border-b border-white/10 text-zinc-400 font-mono">
+                                                    <th className="py-2 px-3 w-12">S.No</th>
+                                                    <th className="py-2 px-3">Buyer</th>
+                                                    <th className="py-2 px-3">Product</th>
+                                                    <th className="py-2 px-3 text-right">Pouches</th>
+                                                  </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-white/5">
+                                                  {sortedList.length === 0 ? (
+                                                    <tr>
+                                                      <td colSpan={4} className="py-3 text-center text-zinc-500 font-mono">
+                                                        No items in manifest
+                                                      </td>
+                                                    </tr>
+                                                  ) : (
+                                                    sortedList.map((row, rIdx) => (
+                                                      <tr key={rIdx} className="hover:bg-white/[0.03]">
+                                                        <td className="py-1.5 px-3 font-mono text-zinc-500">{rIdx + 1}</td>
+                                                        <td className="py-1.5 px-3 text-zinc-300">{row.buyerName || "—"}</td>
+                                                        <td className="py-1.5 px-3 text-white font-medium">{row.productName || "—"}</td>
+                                                        <td className="py-1.5 px-3 text-right font-mono font-bold text-primary">
+                                                          {(Number(row.pouch) || 0).toLocaleString()}
+                                                        </td>
+                                                      </tr>
+                                                    ))
+                                                  )}
+                                                </tbody>
+                                              </table>
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      )}
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    </>
-                  )}
+                    );
+
+                    if (isMobileView && typeof document !== 'undefined') {
+                      return createPortal(
+                        <div
+                          onClick={() => {
+                            setShowHistoryPopover(false);
+                            setDeleteConfirm(null);
+                          }}
+                          className="fixed inset-0 z-[9990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                        >
+                          {historyBoxContent}
+                        </div>,
+                        document.body
+                      );
+                    }
+
+                    return historyBoxContent;
+                  })()}
 
                   {/* Per-Row Delete Confirmation Popover */}
-                  {deleteConfirm?.item && (
-                    <div
-                      style={{ top: `${deleteConfirm.top}px`, left: `${deleteConfirm.left}px`, width: '250px' }}
-                      onClick={(e) => e.stopPropagation()}
-                      className="fixed z-[60] bg-[#16161c] border border-rose-500/35 rounded-xl p-3.5 shadow-2xl space-y-3"
-                    >
-                      <div className="space-y-1">
-                        <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                          <Trash2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                          <span className="truncate">Delete {deleteConfirm.item.name}?</span>
-                        </p>
-                        <p className="text-[11px] text-zinc-400 leading-snug">
-                          This permanently deletes the container from history, FG Stock, and Container Analytics.
-                        </p>
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={deletingHistoryId === deleteConfirm.item._id}
-                          onClick={() => setDeleteConfirm(null)}
-                          className="px-2.5 py-1 rounded-lg border border-white/10 text-zinc-300 hover:text-white hover:bg-white/5 text-[11px] font-semibold transition-colors"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingHistoryId === deleteConfirm.item._id}
-                          onClick={handleConfirmDeleteHistory}
-                          className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-bold transition-colors disabled:opacity-50"
-                        >
-                          {deletingHistoryId === deleteConfirm.item._id ? 'Deleting...' : 'Delete'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  {deleteConfirm?.item && typeof document !== 'undefined' &&
+                    createPortal(
+                      <div
+                        ref={deleteConfirmRef}
+                        style={{ top: `${deleteConfirm.top}px`, left: `${deleteConfirm.left}px`, width: '250px' }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="fixed z-[9999] bg-[#16161c] border border-rose-500/35 rounded-xl p-3.5 shadow-2xl space-y-3 text-white"
+                      >
+                        <div className="space-y-1">
+                          <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                            <Trash2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                            <span className="truncate">Delete {deleteConfirm.item.name}?</span>
+                          </p>
+                          <p className="text-[11px] text-zinc-400 leading-snug">
+                            This permanently deletes the container from history, FG Stock, and Container Analytics.
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={deletingHistoryId === deleteConfirm.item._id}
+                            onClick={() => setDeleteConfirm(null)}
+                            className="px-2.5 py-1 rounded-lg border border-white/10 text-zinc-300 hover:text-white hover:bg-white/5 text-[11px] font-semibold transition-colors"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingHistoryId === deleteConfirm.item._id}
+                            onClick={handleConfirmDeleteHistory}
+                            className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-bold transition-colors disabled:opacity-50"
+                          >
+                            {deletingHistoryId === deleteConfirm.item._id ? 'Deleting...' : 'Delete'}
+                          </button>
+                        </div>
+                      </div>,
+                      document.body
+                    )}
                 </div>
               </div>
             </div>
