@@ -19,7 +19,6 @@ import {
   Calendar,
   ChevronDown,
   ChevronRight,
-  Package,
   Wheat,
   Users,
   Home,
@@ -28,7 +27,10 @@ import {
   Trash2,
   MoreHorizontal,
   Gift,
-  Wrench
+  Wrench,
+  Tag,
+  Plus,
+  RotateCcw
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -60,27 +62,14 @@ const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 const CATEGORY_DEFS = [
   {
     key: 'rm',
-    label: 'Raw Material',
-    shortLabel: 'RM',
+    label: 'RM (R&D + Pantry)',
+    shortLabel: 'RM (R&D)',
     color: '#f59e0b',
     icon: Wheat,
     type: 'Variable',
     subs: [
-      { key: 'production', label: 'Production' },
       { key: 'rnd', label: 'R&D' },
       { key: 'pantry', label: 'Pantry' }
-    ]
-  },
-  {
-    key: 'packaging',
-    label: 'Packaging',
-    shortLabel: 'Packaging',
-    color: '#06b6d4',
-    icon: Package,
-    type: 'Variable',
-    subs: [
-      { key: 'primary', label: 'Primary' },
-      { key: 'secondary', label: 'Secondary' }
     ]
   },
   {
@@ -200,47 +189,57 @@ const getSubAmount = (rec, catKey, subKey) => {
   return Number(rec[catKey][subKey]) || 0;
 };
 
-const createFormStateFromRecord = (rec) => ({
-  revenue: {
-    export: rec?.revenue?.export ? String(rec.revenue.export) : '',
-    domestic: rec?.revenue?.domestic ? String(rec.revenue.domestic) : ''
-  },
-  packaging: {
-    primary: rec?.packaging?.primary ? String(rec.packaging.primary) : '',
-    secondary: rec?.packaging?.secondary ? String(rec.packaging.secondary) : ''
-  },
-  rm: {
-    production: rec?.rm?.production ? String(rec.rm.production) : '',
-    rnd: rec?.rm?.rnd ? String(rec.rm.rnd) : '',
-    pantry: rec?.rm?.pantry ? String(rec.rm.pantry) : ''
-  },
-  salary: {
-    staff: rec?.salary?.staff ? String(rec.salary.staff) : '',
-    workers: rec?.salary?.workers ? String(rec.salary.workers) : ''
-  },
-  rent: rec?.rent ? String(rec.rent) : '',
-  electricity: rec?.electricity ? String(rec.electricity) : '',
-  gas: rec?.gas ? String(rec.gas) : '',
-  wastage: {
-    fg: rec?.wastage?.fg ? String(rec.wastage.fg) : '',
-    pouch: rec?.wastage?.pouch ? String(rec.wastage.pouch) : '',
-    packingMat: rec?.wastage?.packingMat ? String(rec.wastage.packingMat) : '',
-    wastageKgCost: rec?.wastage?.wastageKgCost ? String(rec.wastage.wastageKgCost) : ''
-  },
-  misc: rec?.misc ? String(rec.misc) : '',
-  miscNote: rec?.miscNote || '',
-  festivities: {
-    bonus: rec?.festivities?.bonus ? String(rec.festivities.bonus) : '',
-    gifts: rec?.festivities?.gifts ? String(rec.festivities.gifts) : '',
-    food: rec?.festivities?.food ? String(rec.festivities.food) : ''
-  },
-  maintenance: rec?.maintenance ? String(rec.maintenance) : '',
-  maintenanceNote: rec?.maintenanceNote || '',
-  pouchesProducedOverride:
-    rec?.pouchesProducedOverride !== null && rec?.pouchesProducedOverride !== undefined
-      ? String(rec.pouchesProducedOverride)
-      : ''
-});
+const createFormStateFromRecord = (rec) => {
+  const mo = rec?.manualOverrides;
+  const rmProdVal =
+    mo !== undefined
+      ? mo.rmProduction !== null && mo.rmProduction !== undefined
+        ? String(mo.rmProduction)
+        : ''
+      : rec?.rm?.production
+      ? String(rec.rm.production)
+      : '';
+
+  return {
+    rm: {
+      production: rmProdVal,
+      rnd: rec?.rm?.rnd ? String(rec.rm.rnd) : '',
+      pantry: rec?.rm?.pantry ? String(rec.rm.pantry) : ''
+    },
+    salary: {
+      staff: rec?.salary?.staff ? String(rec.salary.staff) : '',
+      workers: rec?.salary?.workers ? String(rec.salary.workers) : ''
+    },
+    rent: rec?.rent ? String(rec.rent) : '',
+    electricity: rec?.electricity ? String(rec.electricity) : '',
+    gas: rec?.gas ? String(rec.gas) : '',
+    wastage: {
+      fg: rec?.wastage?.fg ? String(rec.wastage.fg) : '',
+      pouch: rec?.wastage?.pouch ? String(rec.wastage.pouch) : '',
+      packingMat: rec?.wastage?.packingMat ? String(rec.wastage.packingMat) : '',
+      wastageKgCost: rec?.wastage?.wastageKgCost ? String(rec.wastage.wastageKgCost) : ''
+    },
+    misc: rec?.misc ? String(rec.misc) : '',
+    miscNote: rec?.miscNote || '',
+    festivities: {
+      bonus: rec?.festivities?.bonus ? String(rec.festivities.bonus) : '',
+      gifts: rec?.festivities?.gifts ? String(rec.festivities.gifts) : '',
+      food: rec?.festivities?.food ? String(rec.festivities.food) : ''
+    },
+    maintenance: rec?.maintenance ? String(rec.maintenance) : '',
+    maintenanceNote: rec?.maintenanceNote || '',
+    pouchesProducedOverride:
+      rec?.pouchesProducedOverride !== null && rec?.pouchesProducedOverride !== undefined
+        ? String(rec.pouchesProducedOverride)
+        : ''
+  };
+};
+
+const parseNullableFormNum = (v) => {
+  if (v === null || v === undefined || String(v).trim() === '') return null;
+  const n = parseFloat(v);
+  return isNaN(n) || n < 0 ? null : n;
+};
 
 const parseFormNum = (v) => {
   const n = parseFloat(v);
@@ -270,8 +269,21 @@ const FinancialDashboard = () => {
   const [showEditModal, setShowEditModal] = useState(false);
   const [editMonth, setEditMonth] = useState(() => new Date().getMonth() + 1);
   const [formState, setFormState] = useState(() => createFormStateFromRecord(null));
+  const [preAutoFillSnapshot, setPreAutoFillSnapshot] = useState(null);
   const [saving, setSaving] = useState(false);
   const [copyingPrev, setCopyingPrev] = useState(false);
+
+  // Rates modal states (Tab 1: Processing Cost [Buyer + Exceptions], Tab 2: Pouch Cost [Pack Size + Exceptions])
+  const [showRatesModal, setShowRatesModal] = useState(false);
+  const [ratesTab, setRatesTab] = useState('PROCESSING'); // 'PROCESSING' | 'POUCH'
+  const [buyerProcessingRates, setBuyerProcessingRates] = useState([]);
+  const [productProcessingOverrides, setProductProcessingOverrides] = useState([]);
+  const [packSizeRates, setPackSizeRates] = useState([]);
+  const [productOverrides, setProductOverrides] = useState([]);
+  const [productCatalog, setProductCatalog] = useState([]);
+  const [editingRateKeys, setEditingRateKeys] = useState({});
+  const [loadingRates, setLoadingRates] = useState(false);
+  const [savingRates, setSavingRates] = useState(false);
 
   const fetchOverview = useCallback(async (yr) => {
     try {
@@ -296,11 +308,197 @@ const FinancialDashboard = () => {
 
   useEffect(() => {
     const handleEsc = (e) => {
-      if (e.key === 'Escape' && showEditModal) setShowEditModal(false);
+      if (e.key === 'Escape') {
+        if (showRatesModal) setShowRatesModal(false);
+        else if (showEditModal) setShowEditModal(false);
+      }
     };
-    if (showEditModal) window.addEventListener('keydown', handleEsc);
+    if (showEditModal || showRatesModal) window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [showEditModal]);
+  }, [showEditModal, showRatesModal]);
+
+  const openRatesModal = async () => {
+    setShowRatesModal(true);
+    setEditingRateKeys({});
+    try {
+      setLoadingRates(true);
+      const res = await apiConnector(`${INVENTORY_MRP_URL}/financials/product-rates`, 'GET');
+      if (res.data?.success) {
+        setBuyerProcessingRates(
+          (res.data.buyerProcessingRates || []).map((br) => ({
+            buyer: br.buyer,
+            channel: br.channel === 'Domestic' ? 'Domestic' : 'Export',
+            rateInput: br.rate !== null && br.rate !== undefined ? String(br.rate) : '',
+            isSaved: br.rate !== null && br.rate !== undefined,
+            isNew: Boolean(br.isNew)
+          }))
+        );
+        setProductProcessingOverrides(
+          (res.data.productProcessingOverrides || []).map((ov, idx) => ({
+            rowId: `proc_${ov.productId || ov.productName}_${idx}`,
+            productId: ov.productId || '',
+            buyer: ov.buyer || '',
+            productName: ov.productName || '',
+            packSize: ov.packSize || null,
+            channel: ov.channel === 'Domestic' ? 'Domestic' : 'Export',
+            rateInput: ov.rate !== null && ov.rate !== undefined ? String(ov.rate) : '',
+            isSaved: true
+          }))
+        );
+        setPackSizeRates(
+          (res.data.packSizeRates || []).map((pr) => ({
+            packSize: pr.packSize,
+            rateInput: pr.rate !== null && pr.rate !== undefined ? String(pr.rate) : '',
+            isSaved: pr.rate !== null && pr.rate !== undefined,
+            isNew: Boolean(pr.isNew)
+          }))
+        );
+        setProductOverrides(
+          (res.data.productOverrides || []).map((ov, idx) => ({
+            rowId: `pouch_${ov.productId || ov.productName}_${idx}`,
+            productId: ov.productId || '',
+            buyer: ov.buyer || '',
+            productName: ov.productName || '',
+            packSize: ov.packSize || null,
+            rateInput: ov.rate !== null && ov.rate !== undefined ? String(ov.rate) : '',
+            isSaved: true
+          }))
+        );
+        setProductCatalog(res.data.products || []);
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Failed to load rates');
+    } finally {
+      setLoadingRates(false);
+    }
+  };
+
+  const toggleEditRateKey = (key) => {
+    setEditingRateKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleAddProcOverrideRow = () => {
+    const newId = `proc_new_${Date.now()}_${Math.random()}`;
+    setProductProcessingOverrides((prev) => [
+      ...prev,
+      {
+        rowId: newId,
+        productId: '',
+        buyer: '',
+        productName: '',
+        packSize: null,
+        channel: 'Export',
+        rateInput: '',
+        isSaved: false
+      }
+    ]);
+    setEditingRateKeys((prev) => ({ ...prev, [newId]: true }));
+  };
+
+  const handleSelectProcOverrideProduct = (rowId, selectedProdId) => {
+    const prod = productCatalog.find((p) => String(p._id) === String(selectedProdId));
+    setProductProcessingOverrides((prev) =>
+      prev.map((row) =>
+        row.rowId === rowId
+          ? {
+              ...row,
+              productId: prod ? prod._id : '',
+              buyer: prod ? prod.buyer : '',
+              productName: prod ? prod.name : '',
+              packSize: prod ? prod.packSize : null
+            }
+          : row
+      )
+    );
+  };
+
+  const handleRemoveProcOverrideRow = (rowId) => {
+    setProductProcessingOverrides((prev) => prev.filter((r) => r.rowId !== rowId));
+  };
+
+  const handleAddProductOverrideRow = () => {
+    const newId = `pouch_new_${Date.now()}_${Math.random()}`;
+    setProductOverrides((prev) => [
+      ...prev,
+      {
+        rowId: newId,
+        productId: '',
+        buyer: '',
+        productName: '',
+        packSize: null,
+        rateInput: '',
+        isSaved: false
+      }
+    ]);
+    setEditingRateKeys((prev) => ({ ...prev, [newId]: true }));
+  };
+
+  const handleSelectOverrideProduct = (rowId, selectedProdId) => {
+    const prod = productCatalog.find((p) => String(p._id) === String(selectedProdId));
+    setProductOverrides((prev) =>
+      prev.map((row) =>
+        row.rowId === rowId
+          ? {
+              ...row,
+              productId: prod ? prod._id : '',
+              buyer: prod ? prod.buyer : '',
+              productName: prod ? prod.name : '',
+              packSize: prod ? prod.packSize : null
+            }
+          : row
+      )
+    );
+  };
+
+  const handleRemoveProductOverrideRow = (rowId) => {
+    setProductOverrides((prev) => prev.filter((r) => r.rowId !== rowId));
+  };
+
+  const handleSaveRates = async (e) => {
+    e.preventDefault();
+    try {
+      setSavingRates(true);
+      const payload = {
+        buyerProcessingRates: buyerProcessingRates.map((br) => ({
+          buyer: br.buyer,
+          rate: parseNullableFormNum(br.rateInput),
+          channel: br.channel === 'Domestic' ? 'Domestic' : 'Export'
+        })),
+        productProcessingOverrides: productProcessingOverrides
+          .filter((ov) => ov.productName && parseNullableFormNum(ov.rateInput) !== null)
+          .map((ov) => ({
+            productId: ov.productId || null,
+            buyer: ov.buyer || '',
+            productName: ov.productName,
+            packSize: ov.packSize || null,
+            rate: parseNullableFormNum(ov.rateInput),
+            channel: ov.channel === 'Domestic' ? 'Domestic' : 'Export'
+          })),
+        packSizeRates: packSizeRates.map((pr) => ({
+          packSize: pr.packSize,
+          rate: parseNullableFormNum(pr.rateInput)
+        })),
+        productOverrides: productOverrides
+          .filter((ov) => ov.productName && parseNullableFormNum(ov.rateInput) !== null)
+          .map((ov) => ({
+            productId: ov.productId || null,
+            buyer: ov.buyer || '',
+            productName: ov.productName,
+            packSize: ov.packSize || null,
+            rate: parseNullableFormNum(ov.rateInput)
+          }))
+      };
+      const res = await apiConnector(`${INVENTORY_MRP_URL}/financials/product-rates`, 'PUT', payload);
+      if (res.data?.success) {
+        setShowRatesModal(false);
+        fetchOverview(selectedYear);
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Failed to save rates');
+    } finally {
+      setSavingRates(false);
+    }
+  };
 
   // Aggregate either the selected single month or Full Year (ALL)
   const activeRecord = useMemo(() => {
@@ -314,7 +512,6 @@ const FinancialDashboard = () => {
       month: 0,
       hasEntry: monthsData.some((m) => m.hasEntry),
       revenue: { export: 0, domestic: 0, total: 0 },
-      packaging: { primary: 0, secondary: 0, total: 0 },
       rm: { production: 0, rnd: 0, pantry: 0, total: 0 },
       salary: { staff: 0, workers: 0, total: 0 },
       rent: 0,
@@ -341,9 +538,6 @@ const FinancialDashboard = () => {
       agg.revenue.export += Number(m.revenue?.export) || 0;
       agg.revenue.domestic += Number(m.revenue?.domestic) || 0;
       agg.revenue.total += Number(m.revenue?.total) || 0;
-      agg.packaging.primary += Number(m.packaging?.primary) || 0;
-      agg.packaging.secondary += Number(m.packaging?.secondary) || 0;
-      agg.packaging.total += Number(m.packaging?.total) || 0;
       agg.rm.production += Number(m.rm?.production) || 0;
       agg.rm.rnd += Number(m.rm?.rnd) || 0;
       agg.rm.pantry += Number(m.rm?.pantry) || 0;
@@ -398,11 +592,11 @@ const FinancialDashboard = () => {
       ? `Full Year ${selectedYear}`
       : `${MONTH_LABELS[Number(selectedPeriod) - 1]} ${selectedYear}`;
 
-  // Effective pouches for Cost / Pouch unit economics
+  // Effective pouches for Cost / Pouch unit economics (Dispatched pouches preferred, else Filled, or manual override)
   const activePouches = useMemo(() => {
     if (selectedPeriod === 'ALL') {
       return monthsData.reduce((sum, m) => {
-        const erpP = Number(erpRefs[m.month]?.pouchesFilled) || 0;
+        const erpP = Number(erpRefs[m.month]?.pouchesDispatched) || Number(erpRefs[m.month]?.pouchesFilled) || 0;
         const p =
           m.pouchesProducedOverride !== null && m.pouchesProducedOverride !== undefined
             ? Number(m.pouchesProducedOverride)
@@ -411,7 +605,7 @@ const FinancialDashboard = () => {
       }, 0);
     }
     const mNum = Number(selectedPeriod);
-    const erpP = Number(erpRefs[mNum]?.pouchesFilled) || 0;
+    const erpP = Number(erpRefs[mNum]?.pouchesDispatched) || Number(erpRefs[mNum]?.pouchesFilled) || 0;
     if (activeRecord?.pouchesProducedOverride !== null && activeRecord?.pouchesProducedOverride !== undefined) {
       return Number(activeRecord.pouchesProducedOverride) || 0;
     }
@@ -512,14 +706,17 @@ const FinancialDashboard = () => {
     return pieData[0];
   }, [pieData]);
 
-  // Modal live totals
+  const modalErpRef = useMemo(() => erpRefs[editMonth] || {}, [erpRefs, editMonth]);
+
+  // Modal live totals (Revenue auto-computed from Processing Cost; RM Production auto-fills from Kitchen Issues when blank)
   const modalLiveSummary = useMemo(() => {
-    const revExport = parseFormNum(formState.revenue.export);
-    const revDom = parseFormNum(formState.revenue.domestic);
+    const revExport = Number(modalErpRef.autoRevenueExport) || 0;
+    const revDom = Number(modalErpRef.autoRevenueDomestic) || 0;
     const totalRev = revExport + revDom;
 
-    const pkg = parseFormNum(formState.packaging.primary) + parseFormNum(formState.packaging.secondary);
-    const rm = parseFormNum(formState.rm.production) + parseFormNum(formState.rm.rnd) + parseFormNum(formState.rm.pantry);
+    const manualRmProd = parseNullableFormNum(formState.rm.production);
+    const rmProd = manualRmProd !== null ? manualRmProd : (Number(modalErpRef.kitchenIssueRmCost) || 0);
+    const rmExpense = parseFormNum(formState.rm.rnd) + parseFormNum(formState.rm.pantry);
     const sal = parseFormNum(formState.salary.staff) + parseFormNum(formState.salary.workers);
     const rent = parseFormNum(formState.rent);
     const elec = parseFormNum(formState.electricity);
@@ -536,18 +733,19 @@ const FinancialDashboard = () => {
       parseFormNum(formState.festivities.food);
     const maint = parseFormNum(formState.maintenance);
 
-    const totalExp = pkg + rm + sal + rent + elec + gas + waste + misc + fest + maint;
+    const totalExp = rmExpense + sal + rent + elec + gas + waste + misc + fest + maint;
     const profit = totalRev - totalExp;
     const margin = totalRev > 0 ? (profit / totalRev) * 100 : 0;
 
-    return { totalRev, totalExp, profit, margin, pkg, rm, sal, waste, fest };
-  }, [formState]);
+    return { totalRev, totalExp, profit, margin, rm: rmExpense, rmProd, sal, waste, fest };
+  }, [formState, modalErpRef]);
 
   const openEditModalForMonth = (mNum) => {
     const targetMonth = mNum >= 1 && mNum <= 12 ? mNum : new Date().getMonth() + 1;
     const existing = monthsData.find((m) => m.month === targetMonth) || null;
     setEditMonth(targetMonth);
     setFormState(createFormStateFromRecord(existing));
+    setPreAutoFillSnapshot(null);
     setShowEditModal(true);
   };
 
@@ -556,6 +754,7 @@ const FinancialDashboard = () => {
     const existing = monthsData.find((m) => m.month === mNum) || null;
     setEditMonth(mNum);
     setFormState(createFormStateFromRecord(existing));
+    setPreAutoFillSnapshot(null);
   };
 
   const handleCopyPreviousMonth = async (mode = 'ALL') => {
@@ -568,6 +767,7 @@ const FinancialDashboard = () => {
       );
       if (res.data?.success && res.data.data) {
         const src = res.data.data;
+        setPreAutoFillSnapshot(null);
         if (mode === 'FIXED') {
           setFormState((prev) => ({
             ...prev,
@@ -578,10 +778,8 @@ const FinancialDashboard = () => {
             },
             maintenance: src.maintenance ? String(src.maintenance) : prev.maintenance
           }));
-          toast.success(`Copied fixed costs from ${MONTH_SHORT[res.data.source.month - 1]} ${res.data.source.year}`);
         } else {
           setFormState(createFormStateFromRecord(src));
-          toast.success(`Copied all fields from ${MONTH_SHORT[res.data.source.month - 1]} ${res.data.source.year}`);
         }
       }
     } catch (err) {
@@ -591,21 +789,59 @@ const FinancialDashboard = () => {
     }
   };
 
+  const handleAutoFillErp = () => {
+    const ref = erpRefs[editMonth] || {};
+    const prevRec =
+      editMonth === 1
+        ? prevYearDec
+        : monthsData.find((m) => m.month === editMonth - 1) || null;
+
+    // Save deep snapshot before auto-filling so Revert restores everything cleanly
+    setPreAutoFillSnapshot({
+      ...formState,
+      rm: { ...formState.rm },
+      salary: { ...formState.salary },
+      wastage: { ...formState.wastage },
+      festivities: { ...formState.festivities }
+    });
+
+    const erpPouches = Number(ref.pouchesDispatched) || Number(ref.pouchesFilled) || 0;
+
+    setFormState((prev) => ({
+      ...prev,
+      rm: {
+        ...prev.rm,
+        production: ref.kitchenIssueRmCost > 0 ? String(ref.kitchenIssueRmCost) : ''
+      },
+      salary: {
+        ...prev.salary,
+        staff: prevRec?.salary?.staff > 0 ? String(prevRec.salary.staff) : prev.salary.staff,
+        workers: ref.workerSalaryRef > 0 ? String(ref.workerSalaryRef) : prev.salary.workers
+      },
+      rent: prevRec?.rent > 0 ? String(prevRec.rent) : prev.rent,
+      wastage: {
+        ...prev.wastage,
+        fg: ref.fgWastageCostRef > 0 ? String(ref.fgWastageCostRef) : prev.wastage.fg,
+        pouch: ref.emptyPouchWastageCostRef > 0 ? String(ref.emptyPouchWastageCostRef) : prev.wastage.pouch,
+        wastageKgCost: ref.wastageKgCostRef > 0 ? String(ref.wastageKgCostRef) : prev.wastage.wastageKgCost
+      },
+      pouchesProducedOverride: erpPouches > 0 ? String(erpPouches) : prev.pouchesProducedOverride
+    }));
+  };
+
+  const handleRevertAutoFill = () => {
+    if (!preAutoFillSnapshot) return;
+    setFormState(preAutoFillSnapshot);
+    setPreAutoFillSnapshot(null);
+  };
+
   const handleSaveMonth = async (e) => {
     e.preventDefault();
     try {
       setSaving(true);
       const payload = {
-        revenue: {
-          export: parseFormNum(formState.revenue.export),
-          domestic: parseFormNum(formState.revenue.domestic)
-        },
-        packaging: {
-          primary: parseFormNum(formState.packaging.primary),
-          secondary: parseFormNum(formState.packaging.secondary)
-        },
         rm: {
-          production: parseFormNum(formState.rm.production),
+          production: parseNullableFormNum(formState.rm.production),
           rnd: parseFormNum(formState.rm.rnd),
           pantry: parseFormNum(formState.rm.pantry)
         },
@@ -706,8 +942,6 @@ const FinancialDashboard = () => {
   const revMomPct = prevRev > 0 ? parseFloat((((totalRev - prevRev) / prevRev) * 100).toFixed(1)) : null;
   const expMomPct = prevExp > 0 ? parseFloat((((totalExp - prevExp) / prevExp) * 100).toFixed(1)) : null;
 
-  const modalErpRef = erpRefs[editMonth] || {};
-
   const trendCategoryMeta = useMemo(() => {
     if (trendCategory === 'totalExpenses') return { label: 'Total Expenses', color: '#f59e0b' };
     const found = CATEGORY_DEFS.find((c) => c.key === trendCategory);
@@ -763,6 +997,17 @@ const FinancialDashboard = () => {
                   );
                 })}
               </select>
+
+              {/* Product Processing Rates */}
+              <button
+                type="button"
+                onClick={openRatesModal}
+                className="h-9 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all"
+                title="Product processing rates per pouch"
+              >
+                <Tag className="w-3.5 h-3.5 text-primary" />
+                Rates
+              </button>
 
               {/* Edit Month */}
               <button
@@ -1572,6 +1817,27 @@ const FinancialDashboard = () => {
                     Copy Prev Month
                   </button>
 
+                  {preAutoFillSnapshot ? (
+                    <button
+                      type="button"
+                      onClick={handleRevertAutoFill}
+                      className="h-8 w-8 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-400 inline-flex items-center justify-center transition-colors"
+                      title="Revert auto-filled entries"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleAutoFillErp}
+                      className="h-8 px-2.5 rounded-lg bg-primary/15 hover:bg-primary/25 border border-primary/35 text-primary text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+                      title="Auto-fill ERP & previous month fixed values"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Auto Fill
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setShowEditModal(false)}
@@ -1609,107 +1875,11 @@ const FinancialDashboard = () => {
 
               {/* Scrollable Entry Form */}
               <form onSubmit={handleSaveMonth} className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
-                {/* Revenue */}
-                <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-blue-400">
-                      Revenue
-                    </span>
-                    <span className="text-xs font-mono text-zinc-300">
-                      {formatINR(modalLiveSummary.totalRev)}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Export (₹)</label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        placeholder="0"
-                        value={formState.revenue.export}
-                        onChange={(e) =>
-                          setFormState((p) => ({
-                            ...p,
-                            revenue: { ...p.revenue, export: e.target.value }
-                          }))
-                        }
-                        className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Domestic (₹)</label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        placeholder="0"
-                        value={formState.revenue.domestic}
-                        onChange={(e) =>
-                          setFormState((p) => ({
-                            ...p,
-                            revenue: { ...p.revenue, domestic: e.target.value }
-                          }))
-                        }
-                        className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 1. Packaging */}
-                <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-cyan-400">
-                      1. Packaging
-                    </span>
-                    <span className="text-xs font-mono text-zinc-300">
-                      {formatINR(modalLiveSummary.pkg)}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Primary (₹)</label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        placeholder="0"
-                        value={formState.packaging.primary}
-                        onChange={(e) =>
-                          setFormState((p) => ({
-                            ...p,
-                            packaging: { ...p.packaging, primary: e.target.value }
-                          }))
-                        }
-                        className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Secondary (₹)</label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        placeholder="0"
-                        value={formState.packaging.secondary}
-                        onChange={(e) =>
-                          setFormState((p) => ({
-                            ...p,
-                            packaging: { ...p.packaging, secondary: e.target.value }
-                          }))
-                        }
-                        className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 2. Raw Material */}
+                {/* 1. Raw Material */}
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                      2. Raw Material (RM)
+                      1. Raw Material (RM)
                     </span>
                     <span className="text-xs font-mono text-zinc-300">
                       {formatINR(modalLiveSummary.rm)}
@@ -1717,12 +1887,36 @@ const FinancialDashboard = () => {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Production (₹)</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] text-zinc-400">Production (₹)</label>
+                        {formState.rm.production !== '' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormState((p) => ({
+                                ...p,
+                                rm: { ...p.rm, production: '' }
+                              }))
+                            }
+                            className="inline-flex items-center gap-0.5 text-[10px] font-mono text-zinc-500 hover:text-amber-300"
+                            title="Reset to auto"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            Auto
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-mono text-amber-400/80">Auto</span>
+                        )}
+                      </div>
                       <input
                         type="number"
                         step="any"
                         min="0"
-                        placeholder="0"
+                        placeholder={
+                          modalErpRef.kitchenIssueRmCost > 0
+                            ? `Auto: ${formatINR(modalErpRef.kitchenIssueRmCost)}`
+                            : '0'
+                        }
                         value={formState.rm.production}
                         onChange={(e) =>
                           setFormState((p) => ({
@@ -1730,44 +1924,14 @@ const FinancialDashboard = () => {
                             rm: { ...p.rm, production: e.target.value }
                           }))
                         }
-                        className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
+                        className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white placeholder-zinc-500 focus:outline-none focus:border-primary"
                       />
-                      {(modalErpRef.grnSpend > 0 || modalErpRef.kitchenIssueRmCost > 0) && (
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] font-mono text-zinc-500">
-                          {modalErpRef.grnSpend > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFormState((p) => ({
-                                  ...p,
-                                  rm: { ...p.rm, production: String(modalErpRef.grnSpend) }
-                                }))
-                              }
-                              className="inline-flex items-center gap-0.5 hover:text-amber-300 transition-colors"
-                              title="Use ERP GRN Spend"
-                            >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              GRN: {formatINR(modalErpRef.grnSpend)}
-                            </button>
-                          )}
-                          {modalErpRef.kitchenIssueRmCost > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFormState((p) => ({
-                                  ...p,
-                                  rm: { ...p.rm, production: String(modalErpRef.kitchenIssueRmCost) }
-                                }))
-                              }
-                              className="inline-flex items-center gap-0.5 hover:text-amber-300 transition-colors"
-                              title="Use ERP Kitchen Issue RM Cost"
-                            >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              Issues: {formatINR(modalErpRef.kitchenIssueRmCost)}
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <div className="mt-1 text-[10px] font-mono text-zinc-500">
+                        Kitchen Issues: {formatINR(modalErpRef.kitchenIssueRmCost || 0)}
+                        {modalErpRef.kitchenIssueCount > 0
+                          ? ` (${modalErpRef.kitchenIssueCount})`
+                          : ''}
+                      </div>
                     </div>
                     <div>
                       <label className="block text-[11px] text-zinc-400 mb-1">R&amp;D (₹)</label>
@@ -1806,11 +1970,11 @@ const FinancialDashboard = () => {
                   </div>
                 </div>
 
-                {/* 3. Salary */}
+                {/* 2. Salary */}
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-violet-400">
-                      3. Salary
+                      2. Salary
                     </span>
                     <span className="text-xs font-mono text-zinc-300">
                       {formatINR(modalLiveSummary.sal)}
@@ -1870,10 +2034,10 @@ const FinancialDashboard = () => {
                   </div>
                 </div>
 
-                {/* 4. Rent, 5. Electricity, 6. Gas */}
+                {/* 3. Rent, 4. Electricity, 5. Gas */}
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
                   <span className="text-xs font-bold uppercase tracking-wider text-yellow-400 block">
-                    4. Rent &bull; 5. Electricity &bull; 6. Gas
+                    3. Rent &bull; 4. Electricity &bull; 5. Gas
                   </span>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
@@ -1915,11 +2079,11 @@ const FinancialDashboard = () => {
                   </div>
                 </div>
 
-                {/* 7. Wastage */}
+                {/* 6. Wastage */}
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-rose-400">
-                      7. Wastage
+                      6. Wastage
                     </span>
                     <span className="text-xs font-mono text-zinc-300">
                       {formatINR(modalLiveSummary.waste)}
@@ -1942,11 +2106,26 @@ const FinancialDashboard = () => {
                         }
                         className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
                       />
-                      {modalErpRef.leakedXrayPouches > 0 && (
+                      {modalErpRef.fgWastageCostRef > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormState((p) => ({
+                              ...p,
+                              wastage: { ...p.wastage, fg: String(modalErpRef.fgWastageCostRef) }
+                            }))
+                          }
+                          className="mt-1 inline-flex items-center gap-1 text-[10px] font-mono text-zinc-500 hover:text-rose-300 transition-colors"
+                          title="Use ERP FG wastage cost"
+                        >
+                          <Sparkles className="w-2.5 h-2.5" />
+                          ERP: {formatINR(modalErpRef.fgWastageCostRef)} ({modalErpRef.leakedXrayPouches.toLocaleString()} p)
+                        </button>
+                      ) : modalErpRef.leakedXrayPouches > 0 ? (
                         <div className="mt-1 text-[10px] font-mono text-zinc-500">
                           ERP ref: {modalErpRef.leakedXrayPouches.toLocaleString()} leaked/xray
                         </div>
-                      )}
+                      ) : null}
                     </div>
                     <div>
                       <label className="block text-[11px] text-zinc-400 mb-1">Pouch (₹)</label>
@@ -1964,11 +2143,26 @@ const FinancialDashboard = () => {
                         }
                         className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
                       />
-                      {modalErpRef.emptyWastagePouches > 0 && (
+                      {modalErpRef.emptyPouchWastageCostRef > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormState((p) => ({
+                              ...p,
+                              wastage: { ...p.wastage, pouch: String(modalErpRef.emptyPouchWastageCostRef) }
+                            }))
+                          }
+                          className="mt-1 inline-flex items-center gap-1 text-[10px] font-mono text-zinc-500 hover:text-rose-300 transition-colors"
+                          title="Use ERP empty pouch wastage cost"
+                        >
+                          <Sparkles className="w-2.5 h-2.5" />
+                          ERP: {formatINR(modalErpRef.emptyPouchWastageCostRef)} ({modalErpRef.emptyWastagePouches.toLocaleString()} empty)
+                        </button>
+                      ) : modalErpRef.emptyWastagePouches > 0 ? (
                         <div className="mt-1 text-[10px] font-mono text-zinc-500">
                           ERP ref: {modalErpRef.emptyWastagePouches.toLocaleString()} empty
                         </div>
-                      )}
+                      ) : null}
                     </div>
                     <div>
                       <label className="block text-[11px] text-zinc-400 mb-1">Packing Mat (₹)</label>
@@ -2008,20 +2202,35 @@ const FinancialDashboard = () => {
                         }
                         className="w-full h-9 bg-black border border-white/15 rounded-lg px-3 text-xs font-mono text-white focus:outline-none focus:border-primary"
                       />
-                      {modalErpRef.fillingWastageKg > 0 && (
+                      {modalErpRef.wastageKgCostRef > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormState((p) => ({
+                              ...p,
+                              wastage: { ...p.wastage, wastageKgCost: String(modalErpRef.wastageKgCostRef) }
+                            }))
+                          }
+                          className="mt-1 inline-flex items-center gap-1 text-[10px] font-mono text-zinc-500 hover:text-rose-300 transition-colors"
+                          title="Use ERP filling wastage cost"
+                        >
+                          <Sparkles className="w-2.5 h-2.5" />
+                          ERP: {formatINR(modalErpRef.wastageKgCostRef)} ({modalErpRef.fillingWastageKg.toLocaleString()} kg)
+                        </button>
+                      ) : modalErpRef.fillingWastageKg > 0 ? (
                         <div className="mt-1 text-[10px] font-mono text-zinc-500">
                           ERP ref: {modalErpRef.fillingWastageKg.toLocaleString()} kg
                         </div>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 </div>
 
-                {/* 9. Festivities */}
+                {/* 8. Festivities */}
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-pink-400">
-                      9. Festivities
+                      8. Festivities
                     </span>
                     <span className="text-xs font-mono text-zinc-300">
                       {formatINR(modalLiveSummary.fest)}
@@ -2082,11 +2291,11 @@ const FinancialDashboard = () => {
                   </div>
                 </div>
 
-                {/* 8. Misc & 10. Maintenance */}
+                {/* 7. Misc & 9. Maintenance */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-2.5">
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-300 block">
-                      8. Misc
+                      7. Misc
                     </span>
                     <div>
                       <label className="block text-[11px] text-zinc-400 mb-1">Amount (₹)</label>
@@ -2114,7 +2323,7 @@ const FinancialDashboard = () => {
 
                   <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-2.5">
                     <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 block">
-                      10. Maintenance
+                      9. Maintenance
                     </span>
                     <div>
                       <label className="block text-[11px] text-zinc-400 mb-1">Amount (₹)</label>
@@ -2141,17 +2350,17 @@ const FinancialDashboard = () => {
                   </div>
                 </div>
 
-                {/* Optional Pouches Produced Override for ₹/Pouch */}
+                {/* Optional Pouches Dispatched Override for ₹/Pouch */}
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <label className="block text-xs font-semibold text-zinc-300">
-                        Pouches Produced (Optional)
+                        Pouches Dispatched (Optional)
                       </label>
                       <div className="text-[10px] font-mono text-zinc-500 mt-0.5">
-                        ERP ref: {(modalErpRef.pouchesFilled || 0).toLocaleString()} filled
-                        {modalErpRef.pouchesPacked > 0
-                          ? ` • ${modalErpRef.pouchesPacked.toLocaleString()} packed`
+                        ERP ref: {(modalErpRef.pouchesDispatched || 0).toLocaleString()} dispatched
+                        {modalErpRef.pouchesFilled > 0
+                          ? ` • ${modalErpRef.pouchesFilled.toLocaleString()} filled`
                           : ''}
                       </div>
                     </div>
@@ -2160,9 +2369,9 @@ const FinancialDashboard = () => {
                       step="1"
                       min="0"
                       placeholder={
-                        modalErpRef.pouchesFilled
-                          ? String(modalErpRef.pouchesFilled)
-                          : 'Auto from ERP'
+                        modalErpRef.pouchesDispatched || modalErpRef.pouchesFilled
+                          ? String(modalErpRef.pouchesDispatched || modalErpRef.pouchesFilled)
+                          : 'Auto'
                       }
                       value={formState.pouchesProducedOverride}
                       onChange={(e) =>
@@ -2189,6 +2398,524 @@ const FinancialDashboard = () => {
                   >
                     <Save className="w-3.5 h-3.5" />
                     {saving ? 'Saving...' : 'Save Month'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Rates Modal: Processing Cost (By Buyer + Exceptions) & Pouch Cost (By Pack Size + Exceptions) */}
+      {showRatesModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setShowRatesModal(false)}
+            className="fixed inset-0 z-[9990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[85vh] flex flex-col bg-[#101014] border border-white/15 rounded-2xl shadow-2xl overflow-hidden text-white"
+            >
+              <div className="px-4 sm:px-6 py-4 border-b border-white/10 bg-[#15151b] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <Tag className="w-4 h-4 text-primary shrink-0" />
+                  <h3 className="text-sm sm:text-base font-bold text-white">Rates</h3>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex rounded-lg bg-black border border-white/15 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setRatesTab('PROCESSING')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                        ratesTab === 'PROCESSING'
+                          ? 'bg-primary text-black font-bold'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Processing Cost
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRatesTab('POUCH')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                        ratesTab === 'POUCH'
+                          ? 'bg-primary text-black font-bold'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Pouch Cost
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowRatesModal(false)}
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveRates} className="flex-1 flex flex-col min-h-0">
+                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-5">
+                  {loadingRates ? (
+                    <div className="py-12 flex justify-center">
+                      <Loader />
+                    </div>
+                  ) : ratesTab === 'PROCESSING' ? (
+                    <>
+                      {/* Processing Cost — Section 1: By Buyer */}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase tracking-wider text-primary">
+                            By Buyer
+                          </span>
+                          <span className="text-[11px] font-mono text-zinc-500">
+                            {buyerProcessingRates.length} buyer{buyerProcessingRates.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+
+                        {buyerProcessingRates.length === 0 ? (
+                          <div className="p-4 rounded-xl bg-white/[0.02] border border-white/10 text-center text-xs text-zinc-500">
+                            No buyers found yet.
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-white/10 overflow-hidden bg-black/40">
+                            <div className="overflow-x-auto">
+                              <table className="w-full min-w-[400px] text-left border-collapse text-xs">
+                                <thead>
+                                  <tr className="bg-white/[0.04] border-b border-white/10 text-zinc-400 uppercase text-[10px] font-mono">
+                                    <th className="py-2.5 px-4">Buyer</th>
+                                    <th className="py-2.5 px-3 text-center">Channel</th>
+                                    <th className="py-2.5 px-4 text-right">Processing Cost (₹ / Pouch)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-white/5">
+                                  {buyerProcessingRates.map((br, idx) => {
+                                    const rowKey = `buyer_${br.buyer}`;
+                                    const isEditing = !br.isSaved || Boolean(editingRateKeys[rowKey]);
+                                    const isBlank = br.rateInput.trim() === '';
+                                    return (
+                                      <tr key={br.buyer} className="hover:bg-white/[0.03]">
+                                        <td className="py-2.5 px-4 font-semibold text-white">
+                                          <div className="flex items-center gap-2">
+                                            <span>{br.buyer}</span>
+                                            {isBlank && (
+                                              <span className="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                                                New
+                                              </span>
+                                            )}
+                                          </div>
+                                        </td>
+                                        <td className="py-2 px-3 text-center">
+                                          {isEditing ? (
+                                            <select
+                                              value={br.channel}
+                                              onChange={(e) => {
+                                                const val = e.target.value;
+                                                setBuyerProcessingRates((prev) =>
+                                                  prev.map((item, i) =>
+                                                    i === idx ? { ...item, channel: val } : item
+                                                  )
+                                                );
+                                              }}
+                                              className="h-8 bg-black border border-white/15 rounded-lg px-2 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-primary"
+                                            >
+                                              <option value="Export">Export</option>
+                                              <option value="Domestic">Domestic</option>
+                                            </select>
+                                          ) : (
+                                            <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white/5 text-zinc-300 border border-white/10">
+                                              {br.channel}
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="py-2 px-4 text-right">
+                                          {isEditing ? (
+                                            <input
+                                              type="number"
+                                              step="any"
+                                              min="0"
+                                              placeholder="—"
+                                              value={br.rateInput}
+                                              onChange={(e) => {
+                                                const val = e.target.value;
+                                                setBuyerProcessingRates((prev) =>
+                                                  prev.map((item, i) =>
+                                                    i === idx ? { ...item, rateInput: val } : item
+                                                  )
+                                                );
+                                              }}
+                                              className={`w-24 h-8 bg-black border rounded-lg px-2.5 text-right text-xs font-mono font-bold focus:outline-none focus:border-primary ${
+                                                isBlank
+                                                  ? 'border-amber-500/40 text-white placeholder-zinc-600'
+                                                  : 'border-white/15 text-primary'
+                                              }`}
+                                            />
+                                          ) : (
+                                            <div className="inline-flex items-center justify-end gap-2">
+                                              <span className="font-mono font-bold text-primary">
+                                                ₹{br.rateInput}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={() => toggleEditRateKey(rowKey)}
+                                                title="Edit rate"
+                                                className="p-1 rounded-md text-zinc-400 hover:text-primary hover:bg-white/10 transition-colors"
+                                              >
+                                                <Edit3 className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Processing Cost — Section 2: Specific Product Exceptions (+ icon) */}
+                      <div className="space-y-2.5 pt-2 border-t border-white/10">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase tracking-wider text-cyan-400">
+                            Product Exceptions
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleAddProcOverrideRow}
+                            title="Add product processing cost"
+                            className="h-7 w-7 rounded-lg bg-primary/15 hover:bg-primary/25 border border-primary/40 text-primary inline-flex items-center justify-center transition-colors"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        {productProcessingOverrides.length === 0 ? (
+                          <div className="p-3.5 rounded-xl bg-white/[0.02] border border-dashed border-white/10 text-center text-[11px] text-zinc-500">
+                            No product exceptions. Click + to set an exclusive processing cost for a specific product.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {productProcessingOverrides.map((ov) => {
+                              const isEditing = !ov.isSaved || Boolean(editingRateKeys[ov.rowId]);
+                              return (
+                                <div
+                                  key={ov.rowId}
+                                  className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-2.5 rounded-xl bg-black/50 border border-white/10"
+                                >
+                                  {isEditing ? (
+                                    <>
+                                      <select
+                                        value={ov.productId}
+                                        onChange={(e) => handleSelectProcOverrideProduct(ov.rowId, e.target.value)}
+                                        className="flex-1 min-w-[180px] h-8 bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
+                                      >
+                                        <option value="">Select Product</option>
+                                        {productCatalog.map((p) => (
+                                          <option key={p._id} value={p._id}>
+                                            {p.buyer ? `${p.buyer} — ` : ''}
+                                            {p.name}
+                                            {p.packSize ? ` (${p.packSize} kg)` : ''}
+                                          </option>
+                                        ))}
+                                      </select>
+
+                                      <select
+                                        value={ov.channel}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setProductProcessingOverrides((prev) =>
+                                            prev.map((r) =>
+                                              r.rowId === ov.rowId ? { ...r, channel: val } : r
+                                            )
+                                          );
+                                        }}
+                                        className="h-8 bg-black border border-white/15 rounded-lg px-2 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-primary"
+                                      >
+                                        <option value="Export">Export</option>
+                                        <option value="Domestic">Domestic</option>
+                                      </select>
+
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        placeholder="₹"
+                                        value={ov.rateInput}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setProductProcessingOverrides((prev) =>
+                                            prev.map((r) =>
+                                              r.rowId === ov.rowId ? { ...r, rateInput: val } : r
+                                            )
+                                          );
+                                        }}
+                                        className="w-20 h-8 bg-black border border-white/15 rounded-lg px-2.5 text-right text-xs font-mono font-bold text-cyan-300 focus:outline-none focus:border-primary"
+                                      />
+                                    </>
+                                  ) : (
+                                    <>
+                                      <div className="flex-1 min-w-0 text-xs">
+                                        <span className="font-semibold text-white">{ov.productName}</span>
+                                        {ov.buyer && (
+                                          <span className="text-zinc-400 font-mono ml-1.5">({ov.buyer})</span>
+                                        )}
+                                      </div>
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white/5 text-zinc-300 border border-white/10">
+                                        {ov.channel}
+                                      </span>
+                                      <span className="font-mono font-bold text-cyan-300 text-xs px-1">
+                                        ₹{ov.rateInput}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleEditRateKey(ov.rowId)}
+                                        title="Edit rate"
+                                        className="p-1 rounded-md text-zinc-400 hover:text-primary hover:bg-white/10 transition-colors shrink-0"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveProcOverrideRow(ov.rowId)}
+                                    title="Remove"
+                                    className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Pouch Cost — Section 1: Persistent Pack Size Rates */}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase tracking-wider text-primary">
+                            By Pack Size
+                          </span>
+                          <span className="text-[11px] font-mono text-zinc-500">
+                            {packSizeRates.length} size{packSizeRates.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+
+                        {packSizeRates.length === 0 ? (
+                          <div className="p-4 rounded-xl bg-white/[0.02] border border-white/10 text-center text-xs text-zinc-500">
+                            No pack sizes found yet.
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-white/10 overflow-hidden bg-black/40">
+                            <div className="overflow-x-auto">
+                              <table className="w-full min-w-[340px] text-left border-collapse text-xs">
+                                <thead>
+                                  <tr className="bg-white/[0.04] border-b border-white/10 text-zinc-400 uppercase text-[10px] font-mono">
+                                    <th className="py-2.5 px-4">Pack Size</th>
+                                    <th className="py-2.5 px-4 text-right">Pouch Cost (₹ / Pouch)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-white/5">
+                                  {packSizeRates.map((pr, idx) => {
+                                    const rowKey = `ps_${pr.packSize}`;
+                                    const isEditing = !pr.isSaved || Boolean(editingRateKeys[rowKey]);
+                                    const psLabel =
+                                      pr.packSize >= 1
+                                        ? `${pr.packSize} kg`
+                                        : `${pr.packSize} kg (${Math.round(pr.packSize * 1000)} g)`;
+                                    const isBlank = pr.rateInput.trim() === '';
+                                    return (
+                                      <tr key={pr.packSize} className="hover:bg-white/[0.03]">
+                                        <td className="py-2.5 px-4 font-mono font-semibold text-white">
+                                          <div className="flex items-center gap-2">
+                                            <span>{psLabel}</span>
+                                            {isBlank && (
+                                              <span className="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                                                New
+                                              </span>
+                                            )}
+                                          </div>
+                                        </td>
+                                        <td className="py-2 px-4 text-right">
+                                          {isEditing ? (
+                                            <input
+                                              type="number"
+                                              step="any"
+                                              min="0"
+                                              placeholder="—"
+                                              value={pr.rateInput}
+                                              onChange={(e) => {
+                                                const val = e.target.value;
+                                                setPackSizeRates((prev) =>
+                                                  prev.map((item, i) =>
+                                                    i === idx ? { ...item, rateInput: val } : item
+                                                  )
+                                                );
+                                              }}
+                                              className={`w-24 h-8 bg-black border rounded-lg px-2.5 text-right text-xs font-mono font-bold focus:outline-none focus:border-primary ${
+                                                isBlank
+                                                  ? 'border-amber-500/40 text-white placeholder-zinc-600'
+                                                  : 'border-white/15 text-primary'
+                                              }`}
+                                            />
+                                          ) : (
+                                            <div className="inline-flex items-center justify-end gap-2">
+                                              <span className="font-mono font-bold text-primary">
+                                                ₹{pr.rateInput}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={() => toggleEditRateKey(rowKey)}
+                                                title="Edit rate"
+                                                className="p-1 rounded-md text-zinc-400 hover:text-primary hover:bg-white/10 transition-colors"
+                                              >
+                                                <Edit3 className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Pouch Cost — Section 2: Exclusive Product Exceptions (+ icon) */}
+                      <div className="space-y-2.5 pt-2 border-t border-white/10">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase tracking-wider text-cyan-400">
+                            Product Exceptions
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleAddProductOverrideRow}
+                            title="Add exclusive pouch cost for product"
+                            className="h-7 w-7 rounded-lg bg-primary/15 hover:bg-primary/25 border border-primary/40 text-primary inline-flex items-center justify-center transition-colors"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        {productOverrides.length === 0 ? (
+                          <div className="p-3.5 rounded-xl bg-white/[0.02] border border-dashed border-white/10 text-center text-[11px] text-zinc-500">
+                            No product exceptions. Click + to set an exclusive pouch cost for a specific product.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {productOverrides.map((ov) => {
+                              const isEditing = !ov.isSaved || Boolean(editingRateKeys[ov.rowId]);
+                              return (
+                                <div
+                                  key={ov.rowId}
+                                  className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-2.5 rounded-xl bg-black/50 border border-white/10"
+                                >
+                                  {isEditing ? (
+                                    <>
+                                      <select
+                                        value={ov.productId}
+                                        onChange={(e) => handleSelectOverrideProduct(ov.rowId, e.target.value)}
+                                        className="flex-1 min-w-[180px] h-8 bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
+                                      >
+                                        <option value="">Select Product</option>
+                                        {productCatalog.map((p) => (
+                                          <option key={p._id} value={p._id}>
+                                            {p.buyer ? `${p.buyer} — ` : ''}
+                                            {p.name}
+                                            {p.packSize ? ` (${p.packSize} kg)` : ''}
+                                          </option>
+                                        ))}
+                                      </select>
+
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        placeholder="₹"
+                                        value={ov.rateInput}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setProductOverrides((prev) =>
+                                            prev.map((r) =>
+                                              r.rowId === ov.rowId ? { ...r, rateInput: val } : r
+                                            )
+                                          );
+                                        }}
+                                        className="w-24 h-8 bg-black border border-white/15 rounded-lg px-2.5 text-right text-xs font-mono font-bold text-cyan-300 focus:outline-none focus:border-primary"
+                                      />
+                                    </>
+                                  ) : (
+                                    <>
+                                      <div className="flex-1 min-w-0 text-xs">
+                                        <span className="font-semibold text-white">{ov.productName}</span>
+                                        {ov.buyer && (
+                                          <span className="text-zinc-400 font-mono ml-1.5">({ov.buyer})</span>
+                                        )}
+                                      </div>
+                                      <span className="font-mono font-bold text-cyan-300 text-xs px-1">
+                                        ₹{ov.rateInput}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleEditRateKey(ov.rowId)}
+                                        title="Edit rate"
+                                        className="p-1 rounded-md text-zinc-400 hover:text-primary hover:bg-white/10 transition-colors shrink-0"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveProductOverrideRow(ov.rowId)}
+                                    title="Remove"
+                                    className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="px-4 sm:px-6 py-3.5 border-t border-white/10 bg-[#15151b] flex items-center justify-end gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowRatesModal(false)}
+                    className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-300 text-xs font-semibold transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingRates || loadingRates}
+                    className="px-5 py-2 rounded-xl bg-primary hover:bg-amber-400 text-black text-xs font-bold inline-flex items-center gap-1.5 shadow-lg shadow-primary/20 transition-all disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingRates ? 'Saving...' : 'Save Changes'}
                   </button>
                 </div>
               </form>

@@ -15,15 +15,11 @@ const financialRecordSchema = new mongoose.Schema(
             max: 12
         },
         revenue: {
-            export: { type: Number, default: 0, min: 0 },
-            domestic: { type: Number, default: 0, min: 0 }
-        },
-        packaging: {
-            primary: { type: Number, default: 0, min: 0 },
-            secondary: { type: Number, default: 0, min: 0 }
+            export: { type: Number, default: null, min: 0 },
+            domestic: { type: Number, default: null, min: 0 }
         },
         rm: {
-            production: { type: Number, default: 0, min: 0 },
+            production: { type: Number, default: null, min: 0 },
             rnd: { type: Number, default: 0, min: 0 },
             pantry: { type: Number, default: 0, min: 0 }
         },

@@ -10,6 +10,9 @@ const MaterialIssue = require('../models/materialIssueModel');
 const AiMemory = require('../models/aiMemoryModel');
 const KitchenVariance = require('../models/kitchenVarianceModel');
 const UniversalPouch = require('../models/universalPouchModel');
+const User = require('../models/userModel');
+const jwt = require('jsonwebtoken');
+const { isAdminUser } = require('../utils/roles');
 const { getActiveYear, getDaysInMonth } = require('../utils/appYear');
 const {
   parsePackSizeKg,
@@ -29,6 +32,9 @@ const {
   handleRecipeBomAndCosting,
   handleAnalyticsAndExecutive,
   handleMissingShiftData,
+  handleFinancialDashboardAi,
+  handleContainerAnalyticsAi,
+  handleUsersAndRolesAi,
   handleUniversalDeepSearch
 } = require('../utils/aiUniversalEngine');
 
@@ -1573,7 +1579,7 @@ async function callGeminiIfAvailable(userQuery, retrievedContext, learnedRules, 
       : '';
 
     const systemPrompt = `You are the AGPL Factory Copilot & Omniscient ERP Operations AI Assistant.
-You have live access to ALL AGPL factory databases: Kitchen, Filling, Dispatch, Costing, Production Goals, Monthly Pack-Size Reports, Buyer Data, Export & Domestic Containers (Active + Dispatched History), Day vs Night Shift Analytics, Pouch Stock (Exclusive & Universal with cross-year carryover), Pouch Match & Batch Code Traceability (AGYYMDD format), FG Stock, Filling List, Raw Materials & Unit Variants, GRN Audit Trail & Per-GRN Stock Lots, Perishable/FEFO Expiry Alerts, Recipe Master & BOM (By Batch / By Yield / By Pouches / By Ingredient Constraint + Live RM Costing), Kitchen Material Issues (ISS-MMDD01), Kitchen Variance Tracker, Purchase Planner (MRP), Production Orders, Master Buyer Orders, Incoming Material Orders, and Supplier Purchase Orders.
+You have live access to ALL AGPL factory databases: Kitchen, Filling, Dispatch, Missing Shift Data & Coverage Audits, Costing, Production Goals, Monthly Pack-Size Reports, Buyer Data, Export & Domestic Containers (Active + Dispatched History), Container Analytics (Batch-Code RM Cost from Kitchen Issue History, Product-Wise Breakdown & Multi-Container Comparisons), Day vs Night Shift Analytics, Pouch Stock (Exclusive & Universal with cross-year carryover), Pouch Match & Batch Code Traceability (AGYYMDD format), FG Stock, Filling List, Raw Materials & Unit Variants, GRN Audit Trail & Entered-Unit/Total-Rate Stock Lots, Perishable/FEFO Expiry Alerts, Recipe Master & BOM (By Batch / By Yield / By Pouches / By Ingredient Constraint + Live RM Costing), Kitchen Material Issues (ISS-MMDD01 + Batch Codes + Unit-Aware GRN Allocations), Kitchen Variance Tracker, Purchase Planner (MRP), Production Orders, Master Buyer Orders, Incoming Material Orders, Supplier Purchase Orders, RBAC Access Roles (Admin/Manager/Executive/Store/Viewer), and Admin-Only Financial Dashboard (Monthly & Annual P&L, Operating Expenses [Salary Staff+Workers, Rent, Electricity, Gas, RM R&D+Pantry, Wastage FG/Pouch/PackingMat/Wastage-kg, Misc, Festivities Bonus/Gifts/Food, Maintenance — excluding pass-through RM Production], Revenue = Dispatched Pouches × Processing Cost, Net Profit = Revenue - Operating Expenses, Processing Cost Rates by Buyer + Product Exceptions, and Pouch Cost Rates by Pack Size + Product Exceptions).
 ${rulesSection}
 Answer the user's question directly, accurately, and concisely using GitHub-flavored Markdown (tables, bolding, bullet points, exact numbers).
 Always ground every fact and calculation strictly in the provided LIVE FACTORY DATA CONTEXT. Perform any requested arithmetic, comparisons, ratios, percentages, or summaries cleanly. Never invent missing database numbers. When listing missing dates/shifts or audit records, include every entry from the context without skipping or abbreviating rows.`;
@@ -1624,6 +1630,24 @@ exports.chatWithAi = async (req, res) => {
 
     const q = query.trim();
     const qLower = q.toLowerCase();
+
+    // Resolve requester's Admin status safely from Bearer JWT (for Admin-only Financial Dashboard Q&A)
+    let isRequestAdmin = false;
+    try {
+      const authHeader = req.header('Authorization') || req.headers?.authorization || '';
+      const token = String(authHeader).replace(/^Bearer\s+/i, '').trim();
+      if (token && process.env.JWT_SECRET) {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (decoded?.id) {
+          const reqUser = await User.findById(decoded.id).select('role isAdmin').lean();
+          isRequestAdmin = Boolean(reqUser && isAdminUser(reqUser));
+        } else {
+          isRequestAdmin = isAdminUser(decoded);
+        }
+      }
+    } catch {
+      isRequestAdmin = false;
+    }
 
     // 0. CHECK FOR MEMORY INSPECTION OR CLEAR COMMANDS
     if (
@@ -2000,6 +2024,115 @@ exports.chatWithAi = async (req, res) => {
         answer += `2. Update purchase rates and stock counts in **[Raw Material Ledger](/raw-materials)**.\n`;
         answer += `3. You can teach the AI custom tolerances anytime (e.g. *"Accept variance up to 12%"* or *"Max pouches per shift is 30000"*).`;
       }
+    }
+
+    // 4A-0. FINANCIAL DASHBOARD Q&A (Admin-Only: P&L, 9 Expense Categories, Processing & Pouch Rates)
+    else if (
+      qLower.includes('financial') ||
+      qLower.includes('finance') ||
+      /\bp&l\b|\bpnl\b/i.test(qLower) ||
+      qLower.includes('net profit') ||
+      qLower.includes('profit margin') ||
+      /\bprofit\b/i.test(qLower) ||
+      /\brevenue\b/i.test(qLower) ||
+      /\brent\b/i.test(qLower) ||
+      qLower.includes('electricity') ||
+      /\bgas\b/i.test(qLower) ||
+      qLower.includes('festivit') ||
+      /\bbonus\b/i.test(qLower) ||
+      /\bgifts?\b/i.test(qLower) ||
+      /\bpantry\b/i.test(qLower) ||
+      /\br&d\b|\br\s*&\s*d\b/i.test(qLower) ||
+      qLower.includes('maintenance') ||
+      qLower.includes('staff salary') ||
+      qLower.includes('worker salary') ||
+      qLower.includes('workers salary') ||
+      /\bsalar(?:y|ies)\b/i.test(qLower) ||
+      qLower.includes('total expense') ||
+      qLower.includes('operating expense') ||
+      qLower.includes('monthly expense') ||
+      qLower.includes('expense share') ||
+      qLower.includes('fixed vs variable') ||
+      qLower.includes('processing cost') ||
+      qLower.includes('processing rate') ||
+      qLower.includes('pouch cost') ||
+      qLower.includes('pouch rate') ||
+      qLower.includes('pack size rate') ||
+      qLower.includes('product exception') ||
+      qLower.includes('packing mat') ||
+      qLower.includes('wastage cost')
+    ) {
+      const resObj = await handleFinancialDashboardAi(q, activeYear, timeframe, isRequestAdmin);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      if (!isRequestAdmin) {
+        answer = resObj.answer;
+      } else {
+        const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+        if (geminiAns) {
+          const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+          return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+        }
+        answer = resObj.answer;
+      }
+    }
+
+    // 4A-1. RBAC ACCESS ROLES & USER DIRECTORY Q&A
+    else if (
+      qLower.includes('access role') ||
+      qLower.includes('user role') ||
+      qLower.includes('user directory') ||
+      qLower.includes('list users') ||
+      qLower.includes('all users') ||
+      qLower.includes('how many users') ||
+      qLower.includes('who is admin') ||
+      qLower.includes('who are the admin') ||
+      qLower.includes('permissions for') ||
+      /\bwhat\s+can\s+(?:admin|manager|executive|store|viewer)\b/i.test(qLower) ||
+      (/\broles?\b/i.test(qLower) && /\b(admin|manager|executive|store|viewer|user|access|permission)\b/i.test(qLower))
+    ) {
+      const resObj = await handleUsersAndRolesAi(q);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
+    }
+
+    // 4A-2. CONTAINER ANALYTICS & MULTI-CONTAINER COMPARISON (Batch-Code RM Cost + Product Breakdown)
+    else if (
+      qLower.includes('container analytics') ||
+      qLower.includes('compare container') ||
+      qLower.includes('container comparison') ||
+      qLower.includes('container rm cost') ||
+      qLower.includes('container wastage') ||
+      qLower.includes('container leakage') ||
+      (qLower.includes('container') && (
+        qLower.includes('rm cost') ||
+        qLower.includes('wastage') ||
+        qLower.includes('compare') ||
+        /\bvs\.?\b|\bversus\b/i.test(qLower) ||
+        qLower.includes('analytics') ||
+        qLower.includes('cost per pouch') ||
+        qLower.includes('product wise') ||
+        qLower.includes('product-wise') ||
+        qLower.includes('leaked') ||
+        qLower.includes('xray') ||
+        qLower.includes('x-ray')
+      ))
+    ) {
+      const resObj = await handleContainerAnalyticsAi(q, resolvedBuyer, timeframe);
+      intent = resObj.intent;
+      contextData = resObj.contextData;
+      const geminiAns = await callGeminiIfAvailable(q, contextData, activeRules, history);
+      if (geminiAns) {
+        const suggestions = await generateContextualSuggestions(intent, matchedProduct, q);
+        return res.status(200).json({ success: true, answer: geminiAns, intent, context: contextData, suggestions, learnedRulesApplied: activeRules.length });
+      }
+      answer = resObj.answer;
     }
 
     // 4A. MISSING / UNLOGGED SHIFT DATA & COVERAGE AUDIT (Date + Shift Gaps)

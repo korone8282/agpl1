@@ -48,6 +48,7 @@ import SlipIssue from './pages/Admin/SlipIssue'
 import GoodsReceipt from './pages/Admin/GoodsReceipt'
 import MaterialIssue from './pages/Admin/MaterialIssue'
 import KitchenVarianceTracker from './pages/Admin/KitchenVarianceTracker'
+import FinancialDashboard from './pages/Admin/FinancialDashboard'
 import Month from './components/Month'
 import { AnimatePresence } from 'framer-motion'
 
@@ -118,6 +119,7 @@ const App = () => {
    <Route path='Goods-Receipt' element={<GoodsReceipt/>}></Route>
    <Route path='Material-Issue' element={<MaterialIssue/>}></Route>
    <Route path='Kitchen-Variance' element={<KitchenVarianceTracker/>}></Route>
+   <Route path='Financial-Dashboard' element={<FinancialDashboard/>}></Route>
 </Route>
 
 <Route path='Login' element={<Login/>} />

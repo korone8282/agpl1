@@ -50,6 +50,16 @@ const productSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
+    processingCostPerPouch: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
+    revenueChannel: {
+        type: String,
+        enum: ['Export', 'Domestic'],
+        default: 'Export'
+    },
     pouches:[pouchMonthSchema],
     yearlyPouches: {
         type: Map,

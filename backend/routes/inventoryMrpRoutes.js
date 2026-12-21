@@ -5,7 +5,9 @@ const {
     getFinancialOverview,
     upsertFinancialMonth,
     copyPreviousFinancialMonth,
-    exportFinancialExcel
+    exportFinancialExcel,
+    getProductProcessingRates,
+    saveProductProcessingRates
 } = require('../controllers/financialController');
 const multer = require('multer');
 const {
@@ -155,6 +157,8 @@ router.post('/slips/store-slip', exportStoreSlip);
 // Admin-Only Monthly Financial Dashboard
 router.get('/financials', authorization, authAdmin, getFinancialOverview);
 router.get('/financials/export', authorization, authAdmin, exportFinancialExcel);
+router.get('/financials/product-rates', authorization, authAdmin, getProductProcessingRates);
+router.put('/financials/product-rates', authorization, authAdmin, saveProductProcessingRates);
 router.put('/financials/:year/:month', authorization, authAdmin, upsertFinancialMonth);
 router.post('/financials/:year/:month/copy-previous', authorization, authAdmin, copyPreviousFinancialMonth);
 

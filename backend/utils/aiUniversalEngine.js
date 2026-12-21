@@ -16,6 +16,11 @@ const MaterialOrder = require('../models/materialOrderModel');
 const PurchaseOrder = require('../models/purchaseOrderModel');
 const KitchenVariance = require('../models/kitchenVarianceModel');
 const UniversalPouch = require('../models/universalPouchModel');
+const FinancialRecord = require('../models/financialRecordModel');
+const FinancialRateConfig = require('../models/financialRateConfigModel');
+const User = require('../models/userModel');
+const { resolveUserRole } = require('./roles');
+const { normalizeRecord, buildMonthlyErpReferences } = require('../controllers/financialController');
 const { getDaysInMonth } = require('./appYear');
 
 const MONTH_NAMES = [
@@ -2706,6 +2711,664 @@ async function handleMissingShiftData(q, activeYear, timeframe) {
   return { intent: 'MISSING_SHIFT_DATA', answer, contextData };
 }
 
+// ============================================================================
+// 14. FINANCIAL DASHBOARD Q&A (Admin-Only: P&L, 9 Categories, Rates, Comparisons)
+// ============================================================================
+async function handleFinancialDashboardAi(q, activeYear, timeframe, isAdmin) {
+  if (!isAdmin) {
+    return {
+      intent: 'FINANCIAL_RESTRICTED',
+      answer: `### 🔒 Admin Access Required\n\nFinancial Dashboard data (P&L, salaries, rent, expenses, processing rates, and pouch cost rates) is restricted to **Admin** users only.`,
+      contextData: { restricted: true }
+    };
+  }
+
+  const qLower = String(q || '').toLowerCase();
+  const yearMatch = qLower.match(/\b(202\d)\b/);
+  const targetYear = yearMatch ? Number(yearMatch[1]) : Number(activeYear) || new Date().getFullYear();
+
+  const [yearDocs, prevYearDecDoc, erpRefs, rateConfig] = await Promise.all([
+    FinancialRecord.find({ year: targetYear }).lean(),
+    FinancialRecord.findOne({ year: targetYear - 1, month: 12 }).lean(),
+    buildMonthlyErpReferences(targetYear),
+    FinancialRateConfig.findOne({ key: 'GLOBAL' }).lean()
+  ]);
+
+  const byMonth = new Map();
+  yearDocs.forEach((d) => byMonth.set(Number(d.month), d));
+
+  const months = [];
+  for (let m = 1; m <= 12; m++) {
+    months.push(normalizeRecord(byMonth.get(m), targetYear, m, erpRefs[m]));
+  }
+  const prevYearDec = normalizeRecord(prevYearDecDoc, targetYear - 1, 12, null);
+
+  // Detect if user asked specifically about Processing Cost / Pouch Cost Rates
+  const asksRates =
+    qLower.includes('processing cost') ||
+    qLower.includes('processing rate') ||
+    qLower.includes('pouch cost') ||
+    qLower.includes('pouch rate') ||
+    qLower.includes('pack size rate') ||
+    qLower.includes('product exception') ||
+    (/\brates?\b/i.test(qLower) && (qLower.includes('buyer') || qLower.includes('pouch') || qLower.includes('pack size') || qLower.includes('financial')));
+
+  if (asksRates) {
+    const buyerRates = rateConfig?.buyerProcessingRates || [];
+    const procOverrides = rateConfig?.productProcessingOverrides || [];
+    const packRates = rateConfig?.packSizeRates || [];
+    const pouchOverrides = rateConfig?.productOverrides || [];
+
+    const contextData = {
+      type: 'FINANCIAL_RATES',
+      buyerProcessingRates: buyerRates,
+      productProcessingOverrides: procOverrides,
+      packSizeRates: packRates,
+      productOverrides: pouchOverrides
+    };
+
+    let answer = `### 🏷️ Financial Rates — Processing Cost & Pouch Cost\n\n`;
+    answer += `#### 1. Processing Cost by Buyer (Drives Revenue)\n`;
+    if (buyerRates.length === 0) {
+      answer += `*No buyer processing rates configured yet.*\n\n`;
+    } else {
+      answer += `| Buyer | Channel | Processing Cost (₹ / Pouch) |\n| :--- | :---: | :---: |\n`;
+      buyerRates.forEach((b) => {
+        answer += `| **${b.buyer}** | \`${b.channel || 'Export'}\` | ${b.rate !== null && b.rate !== undefined ? `**₹${formatNum(b.rate, 2)}**` : '*Not set*'} |\n`;
+      });
+      answer += `\n`;
+    }
+
+    if (procOverrides.length > 0) {
+      answer += `#### 1B. Exclusive Product Processing Cost Exceptions\n`;
+      answer += `| Product | Buyer | Channel | Rate (₹ / Pouch) |\n| :--- | :--- | :---: | :---: |\n`;
+      procOverrides.forEach((o) => {
+        answer += `| **${o.productName}** | ${o.buyer || '—'} | \`${o.channel || 'Export'}\` | **₹${formatNum(o.rate, 2)}** |\n`;
+      });
+      answer += `\n`;
+    }
+
+    answer += `#### 2. Pouch Cost by Pack Size\n`;
+    if (packRates.length === 0) {
+      answer += `*No pack size pouch costs configured yet.*\n\n`;
+    } else {
+      answer += `| Pack Size | Pouch Cost (₹ / Pouch) |\n| :--- | :---: |\n`;
+      packRates.forEach((p) => {
+        const lbl = p.packSize >= 1 ? `${p.packSize} kg` : `${p.packSize} kg (${Math.round(p.packSize * 1000)} g)`;
+        answer += `| **${lbl}** | ${p.rate !== null && p.rate !== undefined ? `**₹${formatNum(p.rate, 2)}**` : '*Not set*'} |\n`;
+      });
+      answer += `\n`;
+    }
+
+    if (pouchOverrides.length > 0) {
+      answer += `#### 2B. Exclusive Product Pouch Cost Exceptions\n`;
+      answer += `| Product | Buyer | Pouch Cost (₹ / Pouch) |\n| :--- | :--- | :---: |\n`;
+      pouchOverrides.forEach((o) => {
+        answer += `| **${o.productName}** | ${o.buyer || '—'} | **₹${formatNum(o.rate, 2)}** |\n`;
+      });
+      answer += `\n`;
+    }
+
+    return { intent: 'FINANCIAL_RATES', answer, contextData };
+  }
+
+  // Detect multiple months mentioned for month-vs-month comparison (e.g. "compare nov vs dec financials")
+  const mentionedMonths = [];
+  const mPatterns = [
+    /\bjan(?:u?a?ry)?\b/i, /\bfeb(?:r?u?a?ry)?\b/i, /\bmar(?:ch)?\b/i, /\bapr(?:il)?\b/i,
+    /\b(?:in\s+may|for\s+may|may\s+month|may\s+vs|vs\s+may)\b/i, /\bjun(?:e)?\b/i, /\bjul(?:y)?\b/i, /\baug(?:u?st)?\b/i,
+    /\bsep(?:t(?:e?m?e?b[ea]?r)?)?\b/i, /\boct(?:o?b[ea]?r)?\b/i, /\bnov(?:e?m?e?b[ea]?r)?\b/i, /\bdec(?:e?m?e?b[ea]?r)?\b/i
+  ];
+  mPatterns.forEach((rx, idx) => {
+    if (rx.test(qLower)) mentionedMonths.push(idx + 1);
+  });
+
+  const asksFullYear =
+    qLower.includes('full year') ||
+    qLower.includes('ytd') ||
+    qLower.includes('annual') ||
+    qLower.includes('whole year') ||
+    qLower.includes('all months') ||
+    qLower.includes('which month') ||
+    qLower.includes('highest') ||
+    qLower.includes('lowest') ||
+    qLower.includes('best month') ||
+    qLower.includes('worst month') ||
+    (!timeframe?.hasExplicitTimeframe && mentionedMonths.length === 0 && !qLower.includes('this month') && !qLower.includes('last month'));
+
+  // Helper to aggregate full year
+  const fullYearAgg = months.reduce(
+    (acc, m) => {
+      acc.revExport += m.revenue.export;
+      acc.revDomestic += m.revenue.domestic;
+      acc.totalRevenue += m.totals.totalRevenue;
+      acc.rmProd += m.rm.production;
+      acc.rmRnd += m.rm.rnd;
+      acc.rmPantry += m.rm.pantry;
+      acc.rmExp += m.rm.expenseTotal ?? m.rm.total;
+      acc.salStaff += m.salary.staff;
+      acc.salWorkers += m.salary.workers;
+      acc.salTotal += m.salary.total;
+      acc.rent += m.rent;
+      acc.electricity += m.electricity;
+      acc.gas += m.gas;
+      acc.wasteFg += m.wastage.fg;
+      acc.wastePouch += m.wastage.pouch;
+      acc.wastePackMat += m.wastage.packingMat;
+      acc.wasteKg += m.wastage.wastageKgCost;
+      acc.wasteTotal += m.wastage.total;
+      acc.misc += m.misc;
+      acc.festBonus += m.festivities.bonus;
+      acc.festGifts += m.festivities.gifts;
+      acc.festFood += m.festivities.food;
+      acc.festTotal += m.festivities.total;
+      acc.maintenance += m.maintenance;
+      acc.totalExpenses += m.totals.totalExpenses;
+      acc.fixedCosts += m.totals.fixedCosts;
+      acc.variableCosts += m.totals.variableCosts;
+      const pouches =
+        m.pouchesProducedOverride !== null && m.pouchesProducedOverride !== undefined
+          ? Number(m.pouchesProducedOverride)
+          : Number(erpRefs[m.month]?.pouchesDispatched) || Number(erpRefs[m.month]?.pouchesFilled) || 0;
+      acc.pouches += pouches;
+      return acc;
+    },
+    {
+      revExport: 0, revDomestic: 0, totalRevenue: 0,
+      rmProd: 0, rmRnd: 0, rmPantry: 0, rmExp: 0,
+      salStaff: 0, salWorkers: 0, salTotal: 0,
+      rent: 0, electricity: 0, gas: 0,
+      wasteFg: 0, wastePouch: 0, wastePackMat: 0, wasteKg: 0, wasteTotal: 0,
+      misc: 0, festBonus: 0, festGifts: 0, festFood: 0, festTotal: 0,
+      maintenance: 0, totalExpenses: 0, fixedCosts: 0, variableCosts: 0, pouches: 0
+    }
+  );
+  fullYearAgg.netProfit = parseFloat((fullYearAgg.totalRevenue - fullYearAgg.totalExpenses).toFixed(2));
+  fullYearAgg.marginPct =
+    fullYearAgg.totalRevenue > 0
+      ? parseFloat(((fullYearAgg.netProfit / fullYearAgg.totalRevenue) * 100).toFixed(2))
+      : 0;
+
+  const contextData = {
+    year: targetYear,
+    formulaNote:
+      'Total Operating Expenses = Salary (Staff + Workers) + Rent + Electricity + Gas + RM (R&D + Pantry) + Wastage Total + Festivities Total + Misc + Maintenance. RM Production (Kitchen Issues) is tracked separately as reference. Revenue = Dispatched Pouches × Processing Cost. Net Profit = Revenue - Total Operating Expenses.',
+    fullYearTotals: fullYearAgg,
+    monthlyBreakdown: months.map((m) => ({
+      month: MONTH_NAMES[m.month - 1],
+      monthNum: m.month,
+      hasEntry: m.hasEntry,
+      revenue: m.revenue,
+      rm: m.rm,
+      salary: m.salary,
+      rent: m.rent,
+      electricity: m.electricity,
+      gas: m.gas,
+      wastage: m.wastage,
+      misc: m.misc,
+      miscNote: m.miscNote,
+      festivities: m.festivities,
+      maintenance: m.maintenance,
+      maintenanceNote: m.maintenanceNote,
+      totals: m.totals,
+      erpRef: erpRefs[m.month]
+    })),
+    prevYearDec: {
+      revenue: prevYearDec.revenue,
+      totals: prevYearDec.totals,
+      rent: prevYearDec.rent,
+      salary: prevYearDec.salary
+    },
+    ratesSummary: {
+      buyerProcessingRates: rateConfig?.buyerProcessingRates || [],
+      productProcessingOverrides: rateConfig?.productProcessingOverrides || [],
+      packSizeRates: rateConfig?.packSizeRates || [],
+      productOverrides: rateConfig?.productOverrides || []
+    }
+  };
+
+  // Case 1: Compare 2 months
+  if (mentionedMonths.length >= 2) {
+    const mA = months[mentionedMonths[0] - 1];
+    const mB = months[mentionedMonths[1] - 1];
+    const nA = MONTH_NAMES[mA.month - 1];
+    const nB = MONTH_NAMES[mB.month - 1];
+
+    const diffStr = (a, b) => {
+      const d = b - a;
+      const pct = a > 0 ? ` (${d >= 0 ? '+' : ''}${((d / a) * 100).toFixed(1)}%)` : '';
+      return `${d >= 0 ? '+' : ''}${formatINR(d)}${pct}`;
+    };
+
+    let answer = `### 📊 Financial Comparison: **${nA} vs ${nB} ${targetYear}**\n\n`;
+    answer += `| Metric | ${nA} | ${nB} | Change (${nB} vs ${nA}) |\n| :--- | :---: | :---: | :---: |\n`;
+    answer += `| **Revenue (Total)** | ${formatINR(mA.totals.totalRevenue)} | ${formatINR(mB.totals.totalRevenue)} | ${diffStr(mA.totals.totalRevenue, mB.totals.totalRevenue)} |\n`;
+    answer += `| **Total Expenses** | ${formatINR(mA.totals.totalExpenses)} | ${formatINR(mB.totals.totalExpenses)} | ${diffStr(mA.totals.totalExpenses, mB.totals.totalExpenses)} |\n`;
+    answer += `| **Net Profit** | **${formatINR(mA.totals.netProfit)}** | **${formatINR(mB.totals.netProfit)}** | ${diffStr(mA.totals.netProfit, mB.totals.netProfit)} |\n`;
+    answer += `| RM (R&D + Pantry) | ${formatINR(mA.rm.total)} | ${formatINR(mB.rm.total)} | ${diffStr(mA.rm.total, mB.rm.total)} |\n`;
+    answer += `| Salary (Staff + Workers) | ${formatINR(mA.salary.total)} | ${formatINR(mB.salary.total)} | ${diffStr(mA.salary.total, mB.salary.total)} |\n`;
+    answer += `| Rent | ${formatINR(mA.rent)} | ${formatINR(mB.rent)} | ${diffStr(mA.rent, mB.rent)} |\n`;
+    answer += `| Electricity + Gas | ${formatINR(mA.electricity + mA.gas)} | ${formatINR(mB.electricity + mB.gas)} | ${diffStr(mA.electricity + mA.gas, mB.electricity + mB.gas)} |\n`;
+    answer += `| Wastage Total | ${formatINR(mA.wastage.total)} | ${formatINR(mB.wastage.total)} | ${diffStr(mA.wastage.total, mB.wastage.total)} |\n`;
+    answer += `| Festivities | ${formatINR(mA.festivities.total)} | ${formatINR(mB.festivities.total)} | ${diffStr(mA.festivities.total, mB.festivities.total)} |\n`;
+    answer += `| Maintenance + Misc | ${formatINR(mA.maintenance + mA.misc)} | ${formatINR(mB.maintenance + mB.misc)} | ${diffStr(mA.maintenance + mA.misc, mB.maintenance + mB.misc)} |\n`;
+    answer += `| *RM Production (Ref)* | *${formatINR(mA.rm.production)}* | *${formatINR(mB.rm.production)}* | ${diffStr(mA.rm.production, mB.rm.production)} |\n`;
+
+    return { intent: 'FINANCIAL_COMPARISON', answer, contextData };
+  }
+
+  // Case 2: Single Specific Month
+  const targetMonthNum =
+    mentionedMonths.length === 1
+      ? mentionedMonths[0]
+      : timeframe?.monthIndex !== undefined
+      ? timeframe.monthIndex + 1
+      : qLower.includes('last month') || qLower.includes('previous month')
+      ? (new Date().getMonth() === 0 ? 12 : new Date().getMonth())
+      : qLower.includes('this month')
+      ? new Date().getMonth() + 1
+      : null;
+
+  if (targetMonthNum && !asksFullYear) {
+    const m = months[targetMonthNum - 1];
+    const erp = erpRefs[targetMonthNum] || {};
+    const pouches =
+      m.pouchesProducedOverride !== null && m.pouchesProducedOverride !== undefined
+        ? Number(m.pouchesProducedOverride)
+        : Number(erp.pouchesDispatched) || Number(erp.pouchesFilled) || 0;
+    const costPerPouch = pouches > 0 ? m.totals.totalExpenses / pouches : 0;
+
+    let answer = `### 💰 Financial Summary — **${MONTH_NAMES[targetMonthNum - 1]} ${targetYear}**\n\n`;
+    answer += `- 📈 **Total Revenue:** **${formatINR(m.totals.totalRevenue)}** *(Export: ${formatINR(m.revenue.export)} | Domestic: ${formatINR(m.revenue.domestic)})*\n`;
+    answer += `- 💸 **Total Operating Expenses:** **${formatINR(m.totals.totalExpenses)}** *(Fixed: ${formatINR(m.totals.fixedCosts)} | Variable: ${formatINR(m.totals.variableCosts)})*\n`;
+    answer += `- 🎯 **Net Profit:** **${formatINR(m.totals.netProfit)}** *(Margin: **${m.totals.profitMarginPct}%**)*\n`;
+    if (pouches > 0) {
+      answer += `- 📦 **Unit Economics:** **${formatPouch(pouches)}** pouches • Cost/Pouch: **₹${formatNum(costPerPouch, 2)}** • Rev/Pouch: **₹${formatNum(m.totals.totalRevenue / pouches, 2)}**\n`;
+    }
+    answer += `- 🌾 **RM Production (Kitchen Issues Ref — excl. from expenses):** ${formatINR(m.rm.production)}\n\n`;
+
+    answer += `| # | Category | Amount (₹) | Breakdown |\n| :---: | :--- | :---: | :--- |\n`;
+    answer += `| 1 | **RM (R&D + Pantry)** | ${formatINR(m.rm.total)} | R&D: ${formatINR(m.rm.rnd)} • Pantry: ${formatINR(m.rm.pantry)} |\n`;
+    answer += `| 2 | **Salary** | ${formatINR(m.salary.total)} | Staff: ${formatINR(m.salary.staff)} • Workers: ${formatINR(m.salary.workers)} *(ERP: ${formatINR(erp.workerSalaryRef || 0)})* |\n`;
+    answer += `| 3 | **Rent** | ${formatINR(m.rent)} | Fixed |\n`;
+    answer += `| 4 | **Electricity** | ${formatINR(m.electricity)} | Utility |\n`;
+    answer += `| 5 | **Gas** | ${formatINR(m.gas)} | Utility |\n`;
+    answer += `| 6 | **Wastage** | ${formatINR(m.wastage.total)} | FG: ${formatINR(m.wastage.fg)} • Pouch: ${formatINR(m.wastage.pouch)} • Pack Mat: ${formatINR(m.wastage.packingMat)} • Waste kg: ${formatINR(m.wastage.wastageKgCost)} |\n`;
+    answer += `| 7 | **Misc** | ${formatINR(m.misc)} | ${m.miscNote || '—'} |\n`;
+    answer += `| 8 | **Festivities** | ${formatINR(m.festivities.total)} | Bonus: ${formatINR(m.festivities.bonus)} • Gifts: ${formatINR(m.festivities.gifts)} • Food: ${formatINR(m.festivities.food)} |\n`;
+    answer += `| 9 | **Maintenance** | ${formatINR(m.maintenance)} | ${m.maintenanceNote || '—'} |\n`;
+
+    return { intent: 'FINANCIAL_MONTHLY', answer, contextData };
+  }
+
+  // Case 3: Full-Year Financial Summary & Rankings
+  const activeMonths = months.filter((m) => m.hasEntry);
+  const bestProfitMonth = [...activeMonths].sort((a, b) => b.totals.netProfit - a.totals.netProfit)[0];
+  const highestExpMonth = [...activeMonths].sort((a, b) => b.totals.totalExpenses - a.totals.totalExpenses)[0];
+
+  let answer = `### 💰 Full-Year Financial Summary — **${targetYear}**\n\n`;
+  answer += `- 📈 **Annual Revenue:** **${formatINR(fullYearAgg.totalRevenue)}** *(Export: ${formatINR(fullYearAgg.revExport)} | Domestic: ${formatINR(fullYearAgg.revDomestic)})*\n`;
+  answer += `- 💸 **Annual Operating Expenses:** **${formatINR(fullYearAgg.totalExpenses)}** *(Fixed: ${formatINR(fullYearAgg.fixedCosts)} | Variable: ${formatINR(fullYearAgg.variableCosts)})*\n`;
+  answer += `- 🎯 **Annual Net Profit:** **${formatINR(fullYearAgg.netProfit)}** *(Margin: **${fullYearAgg.marginPct}%**)*\n`;
+  if (fullYearAgg.pouches > 0) {
+    answer += `- 📦 **Dispatched Pouches:** **${formatPouch(fullYearAgg.pouches)}** • Avg Cost/Pouch: **₹${formatNum(fullYearAgg.totalExpenses / fullYearAgg.pouches, 2)}**\n`;
+  }
+  answer += `- 🌾 **RM Production (Kitchen Issues Ref):** ${formatINR(fullYearAgg.rmProd)}\n`;
+  if (bestProfitMonth) {
+    answer += `- 🏆 **Highest Net Profit Month:** **${MONTH_NAMES[bestProfitMonth.month - 1]}** (${formatINR(bestProfitMonth.totals.netProfit)})\n`;
+  }
+  if (highestExpMonth) {
+    answer += `- 🔥 **Highest Expense Month:** **${MONTH_NAMES[highestExpMonth.month - 1]}** (${formatINR(highestExpMonth.totals.totalExpenses)})\n`;
+  }
+
+  answer += `\n#### Annual Expense Breakdown (${targetYear})\n`;
+  answer += `| Category | Annual Total | % of Expenses |\n| :--- | :---: | :---: |\n`;
+  const cats = [
+    ['RM (R&D + Pantry)', fullYearAgg.rmExp],
+    ['Salary (Staff + Workers)', fullYearAgg.salTotal],
+    ['Rent', fullYearAgg.rent],
+    ['Electricity', fullYearAgg.electricity],
+    ['Gas', fullYearAgg.gas],
+    ['Wastage Total', fullYearAgg.wasteTotal],
+    ['Misc', fullYearAgg.misc],
+    ['Festivities Total', fullYearAgg.festTotal],
+    ['Maintenance', fullYearAgg.maintenance]
+  ];
+  cats.forEach(([label, amt]) => {
+    const pct = fullYearAgg.totalExpenses > 0 ? ((amt / fullYearAgg.totalExpenses) * 100).toFixed(1) : '0.0';
+    answer += `| **${label}** | ${formatINR(amt)} | ${pct}% |\n`;
+  });
+
+  if (activeMonths.length > 0) {
+    answer += `\n#### Month-by-Month P&L (${targetYear})\n`;
+    answer += `| Month | Revenue | Expenses | Net Profit | Margin |\n| :--- | :---: | :---: | :---: | :---: |\n`;
+    activeMonths.forEach((m) => {
+      answer += `| **${MONTH_NAMES[m.month - 1].slice(0, 3)}** | ${formatINR(m.totals.totalRevenue)} | ${formatINR(m.totals.totalExpenses)} | **${formatINR(m.totals.netProfit)}** | ${m.totals.profitMarginPct}% |\n`;
+    });
+  }
+
+  return { intent: 'FINANCIAL_ANNUAL', answer, contextData };
+}
+
+// ============================================================================
+// 15. CONTAINER ANALYTICS & MULTI-CONTAINER COMPARISON (Batch-Code RM Cost + Product Breakdown)
+// ============================================================================
+async function handleContainerAnalyticsAi(q, resolvedBuyer, timeframe) {
+  const qLower = String(q || '').toLowerCase();
+  const dispatchedContainers = await Container.find({ status: 'Dispatched' })
+    .sort({ dispatchedAt: -1, createdAt: -1 })
+    .lean();
+
+  if (dispatchedContainers.length === 0) {
+    return {
+      intent: 'CONTAINER_ANALYTICS',
+      answer: `### 🚢 Container Analytics\n\nNo dispatched containers found yet. Mark a container as **Dispatched** in Export Data to view its full analytics.`,
+      contextData: { count: 0 }
+    };
+  }
+
+  const contNames = dispatchedContainers.map((c) => c.name).filter(Boolean);
+  const [shiftDocs, issues, variances, rawMats] = await Promise.all([
+    Data.find(
+      { 'dataList.container': { $in: contNames } },
+      'sectionMain dataList'
+    ).lean(),
+    MaterialIssue.find({}, 'batchCode productName buyerName items').lean(),
+    KitchenVariance.find({}, 'batchCode productName totalIssuedKg').lean(),
+    RawMaterial.find({}, 'name averagePurchaseRate lastPurchaseRate').lean()
+  ]);
+
+  const rmRateById = new Map();
+  const rmRateByName = new Map();
+  rawMats.forEach((rm) => {
+    const r = Number(rm.averagePurchaseRate) || Number(rm.lastPurchaseRate) || 0;
+    rmRateById.set(String(rm._id), r);
+    if (rm.name) rmRateByName.set(rm.name.trim().toLowerCase(), r);
+  });
+
+  // Batch Code -> RM Cost from Kitchen Issue History strictly
+  const rmCostByBatch = new Map();
+  issues.forEach((iss) => {
+    const bc = String(iss.batchCode || '').trim().toUpperCase();
+    if (!bc) return;
+    let cost = 0;
+    (iss.items || []).forEach((it) => {
+      let c = 0;
+      if (Array.isArray(it.grnAllocations) && it.grnAllocations.length > 0) {
+        it.grnAllocations.forEach((ga) => {
+          c += (Number(ga.quantity) || 0) * (Number(ga.rate) || 0);
+        });
+      } else if (Array.isArray(it.lotsUsed) && it.lotsUsed.length > 0) {
+        it.lotsUsed.forEach((lu) => {
+          c += (Number(lu.quantity) || 0) * (Number(lu.rate) || 0);
+        });
+      }
+      if (c <= 0) {
+        const rate =
+          (it.rawMaterial && rmRateById.get(String(it.rawMaterial))) ||
+          (it.materialName && rmRateByName.get(String(it.materialName).trim().toLowerCase())) ||
+          0;
+        c = (Number(it.actualIssuedQty) || 0) * rate;
+      }
+      cost += c;
+    });
+    rmCostByBatch.set(bc, (rmCostByBatch.get(bc) || 0) + cost);
+  });
+
+  const analyticsRows = dispatchedContainers.map((cont) => {
+    const cNameLower = String(cont.name || '').trim().toLowerCase();
+    let pouchFilled = 0;
+    let emptyWastage = 0;
+    let wastageKg = 0;
+    let pouchPacked = 0;
+    let leaked = 0;
+    let xRay = 0;
+    const batchesSet = new Set();
+    const productMap = new Map();
+
+    const getProdRow = (bName, pName) => {
+      const k = `${String(bName || '').trim().toLowerCase()}|||${String(pName || '').trim().toLowerCase()}`;
+      if (!productMap.has(k)) {
+        productMap.set(k, {
+          buyerName: bName || '—',
+          productName: pName || 'Unknown',
+          pouchFilled: 0,
+          emptyWastage: 0,
+          wastageKg: 0,
+          pouchPacked: 0,
+          leaked: 0,
+          xRay: 0,
+          batches: new Set(),
+          rmCost: 0
+        });
+      }
+      return productMap.get(k);
+    };
+
+    shiftDocs.forEach((doc) => {
+      const sec = doc.sectionMain;
+      (doc.dataList || []).forEach((it) => {
+        if (String(it.container || '').trim().toLowerCase() !== cNameLower) return;
+        const pRow = getProdRow(it.buyerName, it.productName);
+        const bc = String(it.batch || '').trim().toUpperCase();
+        if (bc) {
+          batchesSet.add(bc);
+          pRow.batches.add(bc);
+        }
+        if (sec === 'Filling') {
+          const f = Number(it.pouchQuantity) || 0;
+          const e = Number(it.empty) || 0;
+          const w = Number(it.filled) || 0;
+          pouchFilled += f;
+          emptyWastage += e;
+          wastageKg += w;
+          pRow.pouchFilled += f;
+          pRow.emptyWastage += e;
+          pRow.wastageKg += w;
+        } else if (sec === 'Dispatch') {
+          const pk = Number(it.pouchPacked) || 0;
+          const lk = Number(it.leaked) || 0;
+          const xr = Number(it.foreignMatter) || 0;
+          pouchPacked += pk;
+          leaked += lk;
+          xRay += xr;
+          pRow.pouchPacked += pk;
+          pRow.leaked += lk;
+          pRow.xRay += xr;
+        }
+      });
+    });
+
+    if (pouchPacked === 0 && Array.isArray(cont.list)) {
+      cont.list.forEach((item) => {
+        const pk = Number(item.pouch) || 0;
+        pouchPacked += pk;
+        const pRow = getProdRow(item.buyerName, item.productName);
+        if (pRow.pouchPacked === 0) pRow.pouchPacked = pk;
+      });
+    }
+
+    let rmCost = 0;
+    batchesSet.forEach((bc) => {
+      rmCost += rmCostByBatch.get(bc) || 0;
+    });
+
+    const productsBreakdown = Array.from(productMap.values()).map((pr) => {
+      let prRm = 0;
+      pr.batches.forEach((bc) => {
+        prRm += rmCostByBatch.get(bc) || 0;
+      });
+      return {
+        ...pr,
+        batches: Array.from(pr.batches),
+        rmCost: parseFloat(prRm.toFixed(2)),
+        rmCostPerPouch: pr.pouchPacked > 0 ? parseFloat((prRm / pr.pouchPacked).toFixed(2)) : 0
+      };
+    });
+
+    const buyers = Array.from(new Set((cont.list || []).map((l) => l.buyerName).filter(Boolean)));
+    const products = Array.from(new Set((cont.list || []).map((l) => l.productName).filter(Boolean)));
+
+    return {
+      name: cont.name,
+      type: cont.type || 'Export',
+      dispatchedAt: formatDateShort(cont.dispatchedAt || cont.createdAt),
+      rawDate: cont.dispatchedAt || cont.createdAt,
+      buyers,
+      products,
+      batches: Array.from(batchesSet),
+      pouchFilled: Math.round(pouchFilled),
+      pouchPacked: Math.round(pouchPacked),
+      leaked: Math.round(leaked),
+      xRay: Math.round(xRay),
+      emptyWastage: Math.round(emptyWastage),
+      wastageKg: parseFloat(wastageKg.toFixed(2)),
+      rmCost: parseFloat(rmCost.toFixed(2)),
+      rmCostPerPouch: pouchPacked > 0 ? parseFloat((rmCost / pouchPacked).toFixed(2)) : 0,
+      productsBreakdown
+    };
+  });
+
+  // Match explicitly named containers in query
+  const matchedContainers = analyticsRows.filter((r) =>
+    r.name && qLower.includes(r.name.toLowerCase())
+  );
+
+  // Scoped list
+  let scoped = matchedContainers.length > 0 ? matchedContainers : analyticsRows;
+  if (matchedContainers.length === 0 && resolvedBuyer) {
+    scoped = scoped.filter((r) =>
+      r.buyers.some((b) => b.toLowerCase() === resolvedBuyer.toLowerCase())
+    );
+  }
+  if (matchedContainers.length === 0 && timeframe?.hasExplicitTimeframe) {
+    const tfFiltered = scoped.filter((r) => {
+      const dt = new Date(r.rawDate);
+      return dt >= timeframe.start && dt <= timeframe.end;
+    });
+    if (tfFiltered.length > 0) scoped = tfFiltered;
+  }
+
+  const contextData = {
+    matchedCount: matchedContainers.length,
+    totalDispatched: analyticsRows.length,
+    containers: scoped.slice(0, 15),
+    variancesCount: variances.length
+  };
+
+  // Multi-container comparison (2+ matched containers)
+  if (matchedContainers.length >= 2) {
+    const base = matchedContainers[0];
+    const relPct = (val, baseVal) => {
+      if (!baseVal) return '—';
+      const pct = ((val - baseVal) / baseVal) * 100;
+      return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+    };
+
+    let answer = `### 🚢 Container Comparison (${matchedContainers.map((c) => `**${c.name}**`).join(' vs ')})\n\n`;
+    answer += `Baseline: **${base.name}**\n\n`;
+    answer += `| Container | Packed | Filled | Leaked | X-Ray | Empty Waste | Waste (kg) | **RM Cost** | RM / Pouch |\n`;
+    answer += `| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n`;
+    matchedContainers.slice(0, 6).forEach((c, idx) => {
+      const rmDelta = idx > 0 ? ` *(${relPct(c.rmCost, base.rmCost)})*` : ' *(base)*';
+      const wDelta = idx > 0 ? ` *(${relPct(c.wastageKg, base.wastageKg)})*` : '';
+      answer += `| **${c.name}** | ${formatPouch(c.pouchPacked)} | ${formatPouch(c.pouchFilled)} | ${formatPouch(c.leaked)} | ${formatPouch(c.xRay)} | ${formatPouch(c.emptyWastage)} | ${c.wastageKg} kg${wDelta} | **${formatINR(c.rmCost)}**${rmDelta} | ₹${formatNum(c.rmCostPerPouch, 2)} |\n`;
+    });
+
+    return { intent: 'CONTAINER_ANALYTICS_COMPARE', answer, contextData };
+  }
+
+  // Single container deep dive
+  if (matchedContainers.length === 1) {
+    const c = matchedContainers[0];
+    let answer = `### 🚢 Container Analytics — **${c.name}** (\`${c.type}\` • Dispatched ${c.dispatchedAt})\n\n`;
+    answer += `- **Buyers:** ${c.buyers.join(', ') || '—'} | **Batches:** ${c.batches.map((b) => `\`${b}\``).join(', ') || 'None'}\n`;
+    answer += `- **Pouch Filled:** **${formatPouch(c.pouchFilled)}** | **Pouch Packed:** **${formatPouch(c.pouchPacked)}**\n`;
+    answer += `- **Defects & Wastage:** Leaked: **${formatPouch(c.leaked)}** • X-Ray: **${formatPouch(c.xRay)}** • Empty Waste: **${formatPouch(c.emptyWastage)}** • Wastage: **${c.wastageKg} kg**\n`;
+    answer += `- **RM Cost (from Kitchen Issues by Batch):** **${formatINR(c.rmCost)}** *(₹${formatNum(c.rmCostPerPouch, 2)} / pouch)*\n\n`;
+
+    if (c.productsBreakdown.length > 1) {
+      answer += `#### 📦 Product-Wise Breakdown (${c.productsBreakdown.length} Products)\n`;
+      answer += `| Product | Buyer | Filled | Packed | Leaked + X-Ray | Waste (kg) | RM Cost | RM / Pouch |\n`;
+      answer += `| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |\n`;
+      c.productsBreakdown.forEach((p) => {
+        answer += `| **${p.productName}** | ${p.buyerName} | ${formatPouch(p.pouchFilled)} | ${formatPouch(p.pouchPacked)} | ${formatPouch(p.leaked + p.xRay)} | ${formatNum(p.wastageKg, 2)} kg | **${formatINR(p.rmCost)}** | ₹${formatNum(p.rmCostPerPouch, 2)} |\n`;
+      });
+    }
+
+    return { intent: 'CONTAINER_ANALYTICS', answer, contextData };
+  }
+
+  // General overview / ranking of dispatched containers
+  let sorted = [...scoped];
+  if (qLower.includes('highest rm') || qLower.includes('most expensive') || qLower.includes('costliest')) {
+    sorted.sort((a, b) => b.rmCost - a.rmCost);
+  } else if (qLower.includes('highest waste') || qLower.includes('most waste') || qLower.includes('wastage')) {
+    sorted.sort((a, b) => b.wastageKg - a.wastageKg);
+  } else if (qLower.includes('leak')) {
+    sorted.sort((a, b) => (b.leaked + b.xRay) - (a.leaked + a.xRay));
+  }
+
+  let answer = `### 🚢 Dispatched Container Analytics (${sorted.length} Container${sorted.length === 1 ? '' : 's'})\n\n`;
+  answer += `| Container | Type | Dispatched | Packed | Filled | Leaked+XRay | Waste (kg) | **RM Cost** | RM/Pouch |\n`;
+  answer += `| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |\n`;
+  sorted.slice(0, 15).forEach((c) => {
+    answer += `| **${c.name}** | \`${c.type}\` | ${c.dispatchedAt} | ${formatPouch(c.pouchPacked)} | ${formatPouch(c.pouchFilled)} | ${formatPouch(c.leaked + c.xRay)} | ${c.wastageKg} kg | **${formatINR(c.rmCost)}** | ₹${formatNum(c.rmCostPerPouch, 2)} |\n`;
+  });
+
+  return { intent: 'CONTAINER_ANALYTICS', answer, contextData };
+}
+
+// ============================================================================
+// 16. RBAC ROLES & USER DIRECTORY Q&A
+// ============================================================================
+async function handleUsersAndRolesAi(q) {
+  const users = await User.find({}, 'fname email role isAdmin createdAt').sort({ createdAt: -1 }).lean();
+  const formatted = users.map((u) => ({
+    name: u.fname || '—',
+    email: u.email || '—',
+    role: resolveUserRole(u)
+  }));
+
+  const countByRole = { Admin: 0, Manager: 0, Executive: 0, Store: 0, Viewer: 0 };
+  formatted.forEach((u) => {
+    countByRole[u.role] = (countByRole[u.role] || 0) + 1;
+  });
+
+  const rolePermissions = [
+    { role: 'Admin', access: 'Full access across all modules, Financial Dashboard, Global Year Switcher, and User Role Edit/Delete.' },
+    { role: 'Manager', access: 'Full operational access across all modules & Global Year Switcher except User Role changes and Financial Dashboard.' },
+    { role: 'Executive', access: 'View all operational data, enter Filling/Kitchen/Dispatch/Goals/Exports (except GRN), and dispatch/delete containers.' },
+    { role: 'Store', access: 'View operational data and create/edit Live Stock Ledger, Slip Issue, Kitchen Variance Tracker, Pouch Stock & GRN.' },
+    { role: 'Viewer', access: 'Read-only access across operational data; cannot create, edit, alter, or delete any record.' }
+  ];
+
+  const contextData = {
+    totalUsers: formatted.length,
+    countByRole,
+    users: formatted,
+    rolePermissions
+  };
+
+  let answer = `### 👥 AGPL Access Roles & User Directory (${formatted.length} User${formatted.length === 1 ? '' : 's'})\n\n`;
+  answer += `- **Role Counts:** Admin: **${countByRole.Admin}** • Manager: **${countByRole.Manager}** • Executive: **${countByRole.Executive}** • Store: **${countByRole.Store}** • Viewer: **${countByRole.Viewer}**\n\n`;
+  answer += `#### Access Role Matrix\n`;
+  answer += `| Role | Permissions |\n| :--- | :--- |\n`;
+  rolePermissions.forEach((rp) => {
+    answer += `| **\`${rp.role}\`** | ${rp.access} |\n`;
+  });
+
+  if (formatted.length > 0) {
+    answer += `\n#### Registered Users\n`;
+    answer += `| Name | Email | Role |\n| :--- | :--- | :---: |\n`;
+    formatted.slice(0, 25).forEach((u) => {
+      answer += `| **${u.name}** | ${u.email} | \`${u.role}\` |\n`;
+    });
+  }
+
+  return { intent: 'USERS_AND_ROLES', answer, contextData };
+}
+
 module.exports = {
   parsePackSizeKg,
   getMonthPouchesForYear,
@@ -2727,5 +3390,8 @@ module.exports = {
   handleRecipeBomAndCosting,
   handleAnalyticsAndExecutive,
   handleMissingShiftData,
+  handleFinancialDashboardAi,
+  handleContainerAnalyticsAi,
+  handleUsersAndRolesAi,
   handleUniversalDeepSearch
 };
