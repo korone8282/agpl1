@@ -906,5 +906,73 @@ exports.getFGStock = async (req, res) => {
         });
     }
 };
+
+exports.getRecentFillingBatches = async (req, res) => {
+    try {
+        const activeYear = await getActiveYear(req);
+        const daysParam = Number(req.query.days);
+        const lookbackDays = Number.isInteger(daysParam) && daysParam >= 1 && daysParam <= 30 ? daysParam : 5;
+
+        const { year, month, day } = parseCalendarDate(req.query.date, null, activeYear);
+        const refEnd = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+        // Inclusive window of `lookbackDays` calendar days including the selected date (e.g., days=5 => today + past 4 days)
+        const refStart = new Date(Date.UTC(year, month - 1, day - (lookbackDays - 1), 0, 0, 0, 0));
+
+        const fillingDocs = await Data.find(
+            {
+                sectionMain: /^filling$/i,
+                createdAt: { $gte: refStart, $lte: refEnd }
+            },
+            'createdAt dayTime dataList'
+        )
+            .sort({ createdAt: -1, _id: -1 })
+            .lean();
+
+        const seen = new Set();
+        const suggestions = [];
+
+        for (const doc of fillingDocs) {
+            const dateStr = doc.createdAt ? new Date(doc.createdAt).toISOString().slice(0, 10) : '';
+            const shift = String(doc.dayTime || 'Day').trim().toLowerCase() === 'night' ? 'Night' : 'Day';
+            const list = Array.isArray(doc.dataList) ? doc.dataList : [];
+
+            for (let i = list.length - 1; i >= 0; i--) {
+                const it = list[i];
+                const batch = String(it?.batch || '').trim();
+                if (!batch) continue;
+                const productName = String(it.productName || '').trim();
+                const key = `${batch.toUpperCase()}||${productName.toLowerCase()}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+
+                suggestions.push({
+                    batch,
+                    container: String(it.container || '').trim(),
+                    buyerName: String(it.buyerName || '').trim(),
+                    productName,
+                    packSize:
+                        it.packSize !== undefined && it.packSize !== null && it.packSize !== ''
+                            ? Number(it.packSize)
+                            : '',
+                    pouchQuantity: Number(it.pouchQuantity) || 0,
+                    date: dateStr,
+                    shift
+                });
+            }
+        }
+
+        return res.status(200).json({
+            success: true,
+            count: suggestions.length,
+            data: suggestions
+        });
+    } catch (error) {
+        console.error('getRecentFillingBatches error:', error);
+        return res.status(500).json({
+            success: false,
+            message: error.message || 'Failed to fetch recent filling batches'
+        });
+    }
+};
      
         

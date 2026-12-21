@@ -1,4 +1,5 @@
-import React, {useState, useEffect} from 'react'
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { toast } from 'react-toastify';
 import { DATA_URL, CATEGORIES_URL, PRODUCT_URL, EXPORT_URL } from '../../redux/Utils/constants';
@@ -6,10 +7,10 @@ import { setData, deleteData, emptyData } from '../../redux/Slices/localSlice';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
-import Loader from '../../components/Loader'
-import { Sun, Moon, CheckCheck, Trash2, CirclePlus } from "lucide-react";
-import { Button } from "../../components/Buttons";
-import { Input } from "../../components/Input";
+import Loader from '../../components/Loader';
+import { Sun, Moon, CheckCheck, Trash2, CirclePlus } from 'lucide-react';
+import { Button } from '../../components/Buttons';
+import { Input } from '../../components/Input';
 import { setDate, setMonth } from '../../redux/Slices/dateSlice';
 
 const getFormattedDateValue = (dateState) => {
@@ -18,183 +19,386 @@ const getFormattedDateValue = (dateState) => {
     return raw.trim();
   }
   const now = new Date();
-  const year = Number(dateState?.year) || 2026;
-  const m = Number(dateState?.month) || (now.getMonth() + 1);
-  const d = Number(raw) > 0 && Number(raw) <= 31 ? Number(raw) : now.getDate();
+  const year = Number(dateState?.year) || now.getFullYear();
+  const hasValidDay = Number(raw) > 0 && Number(raw) <= 31;
+  const m = hasValidDay && Number(dateState?.month) >= 1 && Number(dateState?.month) <= 12
+    ? Number(dateState.month)
+    : now.getMonth() + 1;
+  const d = hasValidDay ? Number(raw) : now.getDate();
   return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 };
 
-const AllDataDispatch = () => {
-  
-  const dayArray = ["Day","Night"];
+const normStr = (v) => String(v || '').trim().toLowerCase();
 
+const formatShortDate = (isoStr) => {
+  if (!isoStr || !/^\d{4}-\d{2}-\d{2}$/.test(isoStr)) return '';
+  const [, m, d] = isoStr.split('-');
+  return `${d}/${m}`;
+};
+
+const AllDataDispatch = () => {
+  const dayArray = ['Day', 'Night'];
   const section = useLocation();
 
   const [isDayShift, setIsDayShift] = useState(true);
 
-  const date = useSelector(state=>state.data);
+  const date = useSelector((state) => state.data);
+  const effectiveDate = getFormattedDateValue(date);
 
   const [products, setproducts] = useState([]);
-  const [buyer, setbuyer] = useState("");
+  const [buyer, setbuyer] = useState('');
   const [arr, setArr] = useState([]);
+  const [recentFillingBatches, setRecentFillingBatches] = useState([]);
   const [loading, setLoading] = useState(1);
 
-  const currentSection = section.pathname.split("/")[2].split("-")[2];
+  const currentSection = section.pathname.split('/')[2].split('-')[2];
 
   const dispatch = useDispatch();
   const navigate = useNavigate();
 
-  const [categories, setcategories] = useState([]); 
+  const [categories, setcategories] = useState([]);
+
+  // Batch suggestions dropdown state
+  const [batchSugOpen, setBatchSugOpen] = useState(false);
+  const [batchHighlightIdx, setBatchHighlightIdx] = useState(0);
+  const [batchMenuPos, setBatchMenuPos] = useState({ top: 0, left: 0, width: 320 });
+  const batchInputRef = useRef(null);
+  const batchMenuRef = useRef(null);
 
   useEffect(() => {
-
-    async function getCategories(){
+    async function getCategories() {
       try {
-       const res = await apiConnector(`${CATEGORIES_URL}/categories`,"GET");
-       setcategories(res.data.data);
-       setLoading(0);
+        const res = await apiConnector(`${CATEGORIES_URL}/categories`, 'GET');
+        setcategories(res.data.data || []);
+        setLoading(0);
       } catch (error) {
         console.log(error);
       }
     }
 
-    async function getProducts(){
+    async function getProducts() {
       try {
-
-    const res = await apiConnector(`${PRODUCT_URL}/products`,"GET");
-    setproducts(res.data.data);
-
+        const res = await apiConnector(`${PRODUCT_URL}/products`, 'GET');
+        setproducts(res.data.data || []);
       } catch (error) {
         console.log(error);
       }
-      }
+    }
 
-      async function getData(){
-        try {
+    async function getData() {
+      try {
         setLoading(1);
-        
-        const res = await apiConnector(`${EXPORT_URL}/list`,"GET");
-        setArr(res.data.data);
-
+        const res = await apiConnector(`${EXPORT_URL}/list`, 'GET');
+        setArr(res.data.data || []);
         setLoading(0);
-        
-
-        } catch (e) {
-          console.log(e);
-        }
+      } catch (e) {
+        setArr([]);
+        setLoading(0);
+        console.log(e);
       }
+    }
 
     getData();
     getCategories();
     getProducts();
-
   }, []);
 
-  const val = 0;
+  // Fetch recent 1–5 days filled batch codes whenever selected Dispatch date changes
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchRecentBatches() {
+      try {
+        const res = await apiConnector(
+          `${DATA_URL}/recent-filling-batches?date=${effectiveDate}&days=5`,
+          'GET'
+        );
+        if (!cancelled && res.data?.success) {
+          setRecentFillingBatches(Array.isArray(res.data.data) ? res.data.data : []);
+        }
+      } catch (err) {
+        if (!cancelled) setRecentFillingBatches([]);
+      }
+    }
+    fetchRecentBatches();
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveDate]);
 
-  const initalData = useSelector(state=>state.local);
+  const val = 0;
+  const initalData = useSelector((state) => state.local);
 
   const [formData, setformData] = useState({
-  section:"",
-  batch:"",
-  container:"",
-  buyer:"",
-  buyerName:"",
-  productName:"",
-  batchQuantity:"",
-  batchSize:"",
-  yield:"",
-  yieldLoss:"",
-  workersQuantity:"",
-  retortCycle:"",
-  pouchPerCycle:"",
-  empty:"",
-  filled:"",
-  pouchPacked:"",
-  box:"",
-  packSize:"",
-  pouchQuantity:"",
-  pouchLoss:"",
-  leaked:"",
-  foreignMatter:"",
+    section: '',
+    batch: '',
+    container: '',
+    buyer: '',
+    buyerName: '',
+    productName: '',
+    batchQuantity: '',
+    batchSize: '',
+    yield: '',
+    yieldLoss: '',
+    workersQuantity: '',
+    retortCycle: '',
+    pouchPerCycle: '',
+    empty: '',
+    filled: '',
+    pouchPacked: '',
+    box: '',
+    packSize: '',
+    pouchQuantity: '',
+    pouchLoss: '',
+    leaked: '',
+    foreignMatter: ''
   });
 
-  const {userinfo} = useSelector(state=>state.auth);
+  const { userinfo } = useSelector((state) => state.auth);
 
-  const updater = async() =>{
+  // Filter containers based on selected buyer + product (default: all containers)
+  const filteredContainers = useMemo(() => {
+    const allContainers = Array.isArray(arr) ? arr : [];
+    const selBuyer = normStr(buyer);
+    const selProduct = normStr(formData.productName);
+    if (!selBuyer && !selProduct) return allContainers;
+
+    const matched = allContainers.filter((cont) => {
+      const list = Array.isArray(cont.list) ? cont.list : [];
+      return list.some((it) => {
+        const bOk = !selBuyer || normStr(it.buyerName) === selBuyer;
+        const pOk = !selProduct || normStr(it.productName) === selProduct;
+        return bOk && pOk;
+      });
+    });
+
+    return matched.length > 0 ? matched : allContainers;
+  }, [arr, buyer, formData.productName]);
+
+  // Strictly real filled batch codes from Filling data (up to 5 days including today)
+  const combinedBatchSuggestions = useMemo(() => {
+    const q = normStr(formData.batch);
+
+    const fillingItems = (recentFillingBatches || []).map((fb) => ({
+      code: fb.batch,
+      container: fb.container || '',
+      buyerName: fb.buyerName || '',
+      productName: fb.productName || '',
+      packSize:
+        fb.packSize !== '' && fb.packSize !== null && fb.packSize !== undefined
+          ? String(fb.packSize)
+          : '',
+      date: fb.date || '',
+      shift: fb.shift || ''
+    }));
+
+    if (!q) return fillingItems;
+    return fillingItems.filter(
+      (s) =>
+        normStr(s.code).includes(q) ||
+        normStr(s.productName).includes(q) ||
+        normStr(s.buyerName).includes(q) ||
+        normStr(s.container).includes(q)
+    );
+  }, [recentFillingBatches, formData.batch]);
+
+  const updateBatchMenuPos = () => {
+    if (!batchInputRef.current) return;
+    const rect = batchInputRef.current.getBoundingClientRect();
+    const menuWidth = Math.min(360, Math.max(260, window.innerWidth - 24));
+    const left = Math.min(rect.left, window.innerWidth - menuWidth - 12);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top = spaceBelow < 240 ? Math.max(12, rect.top - 246) : rect.bottom + 4;
+    setBatchMenuPos({ top, left: Math.max(12, left), width: menuWidth });
+  };
+
+  useEffect(() => {
+    if (!batchSugOpen) return;
+    updateBatchMenuPos();
+    const handleOutside = (e) => {
+      if (
+        batchInputRef.current &&
+        !batchInputRef.current.contains(e.target) &&
+        batchMenuRef.current &&
+        !batchMenuRef.current.contains(e.target)
+      ) {
+        setBatchSugOpen(false);
+      }
+    };
+    const handleScrollOrResize = () => updateBatchMenuPos();
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    window.addEventListener('resize', handleScrollOrResize);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      window.removeEventListener('resize', handleScrollOrResize);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+    };
+  }, [batchSugOpen]);
+
+  const handleSelectBatchSuggestion = (sug) => {
+    if (!sug) return;
+    // Match buyer in categories (case-insensitive)
+    const matchedCat = categories.find((c) => normStr(c.name) === normStr(sug.buyerName));
+    const resolvedBuyerNameValue = matchedCat ? `${matchedCat._id}-${matchedCat.name}` : '';
+    const resolvedBuyerLabel = matchedCat ? matchedCat.name : sug.buyerName || '';
+
+    // Match product cleanly if buyer matched
+    const matchedProd = products.find(
+      (p) =>
+        normStr(p.name) === normStr(sug.productName) &&
+        (!resolvedBuyerLabel || normStr(p.buyer) === normStr(resolvedBuyerLabel))
+    );
+    const resolvedProductName = matchedProd ? matchedProd.name : sug.productName || '';
+
+    setbuyer(resolvedBuyerLabel);
+    setformData((prev) => ({
+      ...prev,
+      batch: sug.code,
+      buyerName: resolvedBuyerNameValue,
+      productName: resolvedProductName,
+      container: sug.container || '',
+      packSize: sug.packSize || ''
+    }));
+    setBatchSugOpen(false);
+  };
+
+  const updater = async () => {
     try {
-    await apiConnector(`${PRODUCT_URL}/dispUpdater`, "GET",null, {Authorization: `Bearer ${userinfo.token}`})
-    
-  } catch (error) {
-    console.log(error)
-  }}
+      await apiConnector(`${PRODUCT_URL}/dispUpdater`, 'GET', null, {
+        Authorization: `Bearer ${userinfo.token}`
+      });
+    } catch (error) {
+      console.log(error);
+    }
+  };
 
-  const submitHandler = async() =>{
+  const submitHandler = async () => {
+    const toastId = toast.loading('Loading...', {
+      position: 'top-center'
+    });
 
-    const toastId = toast.loading("Loading...",{
-      position: 'top-center',
-    }); 
+    try {
+      await apiConnector(
+        `${DATA_URL}/Dispatch_${effectiveDate}/${dayArray[+!isDayShift]}`,
+        'POST',
+        initalData[val],
+        { Authorization: `Bearer ${userinfo.token}` }
+      );
 
-   try {
-    const effectiveDate = getFormattedDateValue(date);
-    await apiConnector(`${DATA_URL}/Dispatch_${effectiveDate}/${dayArray[+!isDayShift]}`,"POST",initalData[val],{Authorization: `Bearer ${userinfo.token}`});
+      dispatch(emptyData(val));
 
-    dispatch(emptyData(val));
+      toast.dismiss(toastId);
+      toast('Successfully Submited');
 
-    toast.dismiss(toastId);
-    toast("Successfully Submited");
-    
-    navigate("/");
-   } catch (error) {
-    toast.dismiss(toastId);
-    toast(error.response.data.message)
-   }
-  }
+      navigate('/');
+    } catch (error) {
+      toast.dismiss(toastId);
+      toast(error?.response?.data?.message || 'Submission failed');
+    }
+  };
 
-  const inputHandler = async(e) =>{
+  const inputHandler = (e) => {
+    const { name, value } = e.target;
     setformData((prevData) => ({
       ...prevData,
-      [e.target.name]: e.target.value
+      [name]: value
     }));
-  }
+  };
 
-  const rowDataHandler = () =>{
-
-    formData.section = currentSection;
-    formData.buyer = formData.buyerName.split("-")[0];
-    formData.buyerName = formData.buyerName.split("-")[1];
-    
-    dispatch(setData({formData,val}));
-    
+  const handleBuyerChange = (e) => {
+    const valStr = e.target.value;
+    const bName = valStr ? valStr.split('-').slice(1).join('-') : '';
+    setbuyer(bName);
     setformData((prevData) => ({
+      ...prevData,
+      buyerName: valStr,
+      productName: '',
+      container: ''
+    }));
+  };
+
+  const handleProductChange = (e) => {
+    const prodName = e.target.value;
+    const selBuyer = normStr(buyer);
+    const selProd = normStr(prodName);
+    setformData((prevData) => {
+      let nextContainer = prevData.container;
+      if (nextContainer && (selBuyer || selProd)) {
+        const matched = (arr || []).filter((cont) =>
+          (cont.list || []).some(
+            (it) =>
+              (!selBuyer || normStr(it.buyerName) === selBuyer) &&
+              (!selProd || normStr(it.productName) === selProd)
+          )
+        );
+        if (matched.length > 0 && !matched.some((c) => c.name === nextContainer)) {
+          nextContainer = '';
+        }
+      }
+      return {
         ...prevData,
-        container:"",
-        buyer:"",
-        buyerName:"",
-        productName:"",
-        batch:"",
-        batchQuantity:"",
-        batchSize:"",
-        yield:"",
-        yieldLoss:"",
-        retortCycle:"",
-        pouchPerCycle:"",
-        empty:"",
-        filled:"",
-        pouchPacked:"",
-        box:"",
-        packSize:"",
-        pouchQuantity:"",
-        pouchLoss:"",
-        leaked:"",
-        foreignMatter:"",
-  }));
+        productName: prodName,
+        container: nextContainer
+      };
+    });
+  };
 
+  const rowDataHandler = () => {
+    const parts = String(formData.buyerName || '').split('-');
+    const rowPayload = {
+      ...formData,
+      section: currentSection,
+      buyer: parts[0] || '',
+      buyerName: parts.slice(1).join('-') || ''
+    };
+
+    dispatch(setData({ formData: rowPayload, val }));
+
+    setbuyer('');
+    setBatchSugOpen(false);
+    setformData((prevData) => ({
+      ...prevData,
+      container: '',
+      buyer: '',
+      buyerName: '',
+      productName: '',
+      batch: '',
+      batchQuantity: '',
+      batchSize: '',
+      yield: '',
+      yieldLoss: '',
+      retortCycle: '',
+      pouchPerCycle: '',
+      empty: '',
+      filled: '',
+      pouchPacked: '',
+      box: '',
+      packSize: '',
+      pouchQuantity: '',
+      pouchLoss: '',
+      leaked: '',
+      foreignMatter: ''
+    }));
+  };
+
+  function deleteRow(index) {
+    dispatch(deleteData({ val, index }));
   }
 
-  function deleteRow(index){
-    dispatch(deleteData({val,index}));  
-  }
+  const buyerProducts = useMemo(
+    () => (products || []).filter((product) => normStr(product.buyer) === normStr(buyer)),
+    [products, buyer]
+  );
+
+  const hasAutoFilledUnlistedProduct =
+    Boolean(formData.productName) &&
+    !buyerProducts.some((p) => p.name === formData.productName);
+
+  const hasAutoFilledUnlistedContainer =
+    Boolean(formData.container) &&
+    !filteredContainers.some((c) => c.name === formData.container);
 
   return (
     <div className="w-full min-h-screen bg-black text-white py-6 px-4 sm:px-6 lg:px-8">
@@ -206,13 +410,13 @@ const AllDataDispatch = () => {
               <span className="px-2.5 py-0.5 rounded-full text-[13px] font-semibold tracking-wider uppercase bg-primary/10 text-primary border border-primary/20">
                 Data Entry Sheet
               </span>
-              <span className="text-zinc-500 text-xs font-mono">• Dispatch & Packaging Operations</span>
+              <span className="text-zinc-500 text-xs font-mono">• Dispatch &amp; Packaging Operations</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
               Dispatch Shift Entry Log
             </h1>
             <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-              Log packaged pouches, carton boxes, leakage & X-ray defect losses, and operator counts.
+              Log packaged pouches, carton boxes, leakage &amp; X-ray defect losses, and operator counts.
             </p>
           </div>
 
@@ -221,13 +425,13 @@ const AllDataDispatch = () => {
               <span className="text-xs text-zinc-400 font-mono uppercase">Date:</span>
               <input
                 type="date"
-                value={getFormattedDateValue(date)}
+                value={effectiveDate}
                 name="date"
                 onChange={(e) => {
-                  const val = e.target.value;
-                  dispatch(setDate(val));
-                  if (val && val.includes('-')) {
-                    dispatch(setMonth(Number(val.split('-')[1])));
+                  const v = e.target.value;
+                  dispatch(setDate(v));
+                  if (v && v.includes('-')) {
+                    dispatch(setMonth(Number(v.split('-')[1])));
                   }
                 }}
                 className="bg-transparent border-0 text-white text-xs font-mono focus:outline-none cursor-pointer"
@@ -237,21 +441,23 @@ const AllDataDispatch = () => {
             <Button
               variant="ghost"
               className={`w-10 h-10 p-0 rounded-xl border border-white/10 transition-all duration-300 relative overflow-hidden ${
-                isDayShift ? "bg-amber-400/10 text-amber-400 border-amber-400/30" : "bg-indigo-400/10 text-indigo-400 border-indigo-400/30"
+                isDayShift
+                  ? 'bg-amber-400/10 text-amber-400 border-amber-400/30'
+                  : 'bg-indigo-400/10 text-indigo-400 border-indigo-400/30'
               }`}
               onClick={() => setIsDayShift(!isDayShift)}
-              title={isDayShift ? "Day Shift Active" : "Night Shift Active"}
+              title={isDayShift ? 'Day Shift Active' : 'Night Shift Active'}
             >
               <div
                 className={`transform transition-all duration-500 ${
-                  isDayShift ? "rotate-0 scale-100" : "rotate-180 scale-0"
+                  isDayShift ? 'rotate-0 scale-100' : 'rotate-180 scale-0'
                 } absolute inset-0 flex items-center justify-center`}
               >
                 <Sun className="w-5 h-5 text-amber-400" />
               </div>
               <div
                 className={`transform transition-all duration-500 ${
-                  !isDayShift ? "rotate-0 scale-100" : "rotate-180 scale-0"
+                  !isDayShift ? 'rotate-0 scale-100' : 'rotate-180 scale-0'
                 } absolute inset-0 flex items-center justify-center`}
               >
                 <Moon className="w-5 h-5 text-indigo-400" />
@@ -280,10 +486,10 @@ const AllDataDispatch = () => {
                 <TableHeader className="sticky top-0 z-20 bg-[#141414] border-b border-white/10 shadow-lg">
                   <TableRow className="bg-[#141414] hover:bg-[#141414] border-b border-white/10">
                     <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">#</TableHead>
-                    <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Container</TableHead>
+                    <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Batch No.</TableHead>
                     <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Buyer Name</TableHead>
                     <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Product Name</TableHead>
-                    <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Batch No.</TableHead>
+                    <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Container</TableHead>
                     <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Pouch Size (kg)</TableHead>
                     <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Pouch Packed</TableHead>
                     <TableHead className="bg-[#141414] text-zinc-400 text-xs font-mono py-3.5">Leakage</TableHead>
@@ -299,10 +505,10 @@ const AllDataDispatch = () => {
                   {initalData[0]?.map((row, i) => (
                     <TableRow key={i} className="hover:bg-white/[0.03] border-b border-white/5 transition-colors">
                       <TableCell className="font-mono text-xs text-zinc-500 py-3">{i + 1}</TableCell>
-                      <TableCell className="text-zinc-300 text-xs py-3">{row.container}</TableCell>
+                      <TableCell className="font-mono text-xs text-zinc-200 py-3">{row.batch}</TableCell>
                       <TableCell className="text-zinc-300 text-xs py-3">{row.buyerName}</TableCell>
                       <TableCell className="text-white font-semibold text-xs py-3">{row.productName}</TableCell>
-                      <TableCell className="font-mono text-xs text-zinc-200 py-3">{row.batch}</TableCell>
+                      <TableCell className="text-zinc-300 text-xs py-3">{row.container}</TableCell>
                       <TableCell className="font-mono text-xs text-zinc-300 py-3">{row.packSize}</TableCell>
                       <TableCell className="font-mono text-xs text-emerald-400 font-bold py-3">{row.pouchPacked}</TableCell>
                       <TableCell className="font-mono text-xs text-amber-400 py-3">{row.leaked}</TableCell>
@@ -328,35 +534,60 @@ const AllDataDispatch = () => {
                     </TableCell>
 
                     <TableCell className="py-3">
-                      <select
-                        name="container"
-                        className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
-                        value={formData.container}
-                        onChange={(e) => inputHandler(e)}
-                      >
-                        <option value="">Select</option>
-                        {arr.map((val, index) => (
-                          <option value={`${val.name}`} key={index}>
-                            {val.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div ref={batchInputRef} className="relative min-w-[130px]">
+                        <Input
+                          type="text"
+                          autoComplete="off"
+                          placeholder="Batch"
+                          name="batch"
+                          value={formData.batch}
+                          onFocus={() => {
+                            setBatchSugOpen(true);
+                            setBatchHighlightIdx(0);
+                          }}
+                          onChange={(e) => {
+                            inputHandler(e);
+                            setBatchSugOpen(true);
+                            setBatchHighlightIdx(0);
+                          }}
+                          onKeyDown={(e) => {
+                            if (!batchSugOpen || combinedBatchSuggestions.length === 0) return;
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              setBatchHighlightIdx((prev) => (prev + 1) % combinedBatchSuggestions.length);
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              setBatchHighlightIdx(
+                                (prev) =>
+                                  (prev - 1 + combinedBatchSuggestions.length) %
+                                  combinedBatchSuggestions.length
+                              );
+                            } else if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const pick =
+                                combinedBatchSuggestions[batchHighlightIdx] ||
+                                combinedBatchSuggestions[0];
+                              if (pick) handleSelectBatchSuggestion(pick);
+                            } else if (e.key === 'Escape') {
+                              setBatchSugOpen(false);
+                            }
+                          }}
+                          className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono uppercase focus:border-primary"
+                        />
+                      </div>
                     </TableCell>
 
                     <TableCell className="py-3">
                       <select
                         name="buyerName"
-                        className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
+                        className="w-full min-w-[130px] px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
                         value={formData.buyerName}
-                        onChange={(e) => {
-                          inputHandler(e);
-                          setbuyer(e.target.value.split("-")[1]);
-                        }}
+                        onChange={handleBuyerChange}
                       >
                         <option value="">Select Buyer</option>
-                        {categories.map((val, index) => (
-                          <option value={`${val._id}-${val.name}`} key={index}>
-                            {val.name}
+                        {categories.map((cat, index) => (
+                          <option value={`${cat._id}-${cat.name}`} key={index}>
+                            {cat.name}
                           </option>
                         ))}
                       </select>
@@ -365,30 +596,39 @@ const AllDataDispatch = () => {
                     <TableCell className="py-3">
                       <select
                         name="productName"
-                        className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
+                        className="w-full min-w-[150px] px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
                         value={formData.productName}
-                        onChange={(e) => inputHandler(e)}
+                        onChange={handleProductChange}
                       >
                         <option value="">Select Product</option>
-                        {products
-                          ?.filter((product) => product.buyer === buyer)
-                          .map((val, index) => (
-                            <option value={val.name} key={index}>
-                              {val.name}
-                            </option>
-                          ))}
+                        {hasAutoFilledUnlistedProduct && (
+                          <option value={formData.productName}>{formData.productName}</option>
+                        )}
+                        {buyerProducts.map((prod, index) => (
+                          <option value={prod.name} key={index}>
+                            {prod.name}
+                          </option>
+                        ))}
                       </select>
                     </TableCell>
 
                     <TableCell className="py-3">
-                      <Input
-                        type="text"
-                        placeholder="Batch"
-                        name="batch"
-                        value={formData.batch}
-                        onChange={(e) => inputHandler(e)}
-                        className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono focus:border-primary"
-                      />
+                      <select
+                        name="container"
+                        className="w-full min-w-[110px] px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
+                        value={formData.container}
+                        onChange={inputHandler}
+                      >
+                        <option value="">Select</option>
+                        {hasAutoFilledUnlistedContainer && (
+                          <option value={formData.container}>{formData.container}</option>
+                        )}
+                        {filteredContainers.map((cont, index) => (
+                          <option value={`${cont.name}`} key={cont._id || index}>
+                            {cont.name}
+                          </option>
+                        ))}
+                      </select>
                     </TableCell>
 
                     <TableCell className="py-3">
@@ -397,7 +637,7 @@ const AllDataDispatch = () => {
                         placeholder="Size"
                         name="packSize"
                         value={formData.packSize}
-                        onChange={(e) => inputHandler(e)}
+                        onChange={inputHandler}
                         className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono focus:border-primary"
                       />
                     </TableCell>
@@ -408,7 +648,7 @@ const AllDataDispatch = () => {
                         placeholder="Packed"
                         name="pouchPacked"
                         value={formData.pouchPacked}
-                        onChange={(e) => inputHandler(e)}
+                        onChange={inputHandler}
                         className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono focus:border-primary"
                       />
                     </TableCell>
@@ -419,7 +659,7 @@ const AllDataDispatch = () => {
                         placeholder="Leakage"
                         name="leaked"
                         value={formData.leaked}
-                        onChange={(e) => inputHandler(e)}
+                        onChange={inputHandler}
                         className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono focus:border-primary"
                       />
                     </TableCell>
@@ -430,7 +670,7 @@ const AllDataDispatch = () => {
                         placeholder="X-Ray"
                         name="foreignMatter"
                         value={formData.foreignMatter}
-                        onChange={(e) => inputHandler(e)}
+                        onChange={inputHandler}
                         className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono focus:border-primary"
                       />
                     </TableCell>
@@ -441,7 +681,7 @@ const AllDataDispatch = () => {
                         placeholder="Box"
                         name="box"
                         value={formData.box}
-                        onChange={(e) => inputHandler(e)}
+                        onChange={inputHandler}
                         className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono focus:border-primary"
                       />
                     </TableCell>
@@ -452,7 +692,7 @@ const AllDataDispatch = () => {
                         placeholder="Workers"
                         name="workersQuantity"
                         value={formData.workersQuantity}
-                        onChange={(e) => inputHandler(e)}
+                        onChange={inputHandler}
                         className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs font-mono focus:border-primary"
                       />
                     </TableCell>
@@ -476,8 +716,56 @@ const AllDataDispatch = () => {
           </div>
         )}
       </div>
-    </div>
-  )
-}
 
-export default AllDataDispatch
+      {/* Portaled Batch Suggestions Dropdown (Filled Batches — Last 5 Days Incl. Today) */}
+      {batchSugOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={batchMenuRef}
+            style={{
+              top: `${batchMenuPos.top}px`,
+              left: `${batchMenuPos.left}px`,
+              width: `${batchMenuPos.width}px`
+            }}
+            className="fixed z-[9990] max-h-60 overflow-y-auto bg-[#121216] border border-white/15 rounded-xl shadow-2xl divide-y divide-white/5 text-white"
+          >
+            {combinedBatchSuggestions.length > 0 ? (
+              combinedBatchSuggestions.map((sug, idx) => (
+                <button
+                  key={`${sug.code}_${sug.productName}_${idx}`}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelectBatchSuggestion(sug);
+                  }}
+                  onMouseEnter={() => setBatchHighlightIdx(idx)}
+                  className={`w-full text-left px-3 py-2 transition-colors ${
+                    idx === batchHighlightIdx
+                      ? 'bg-primary/20 text-primary'
+                      : 'text-zinc-200 hover:bg-white/5'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                    <span className="font-bold">{sug.code}</span>
+                    <span className="text-[10px] text-emerald-400 shrink-0">
+                      {formatShortDate(sug.date)}
+                      {sug.packSize ? ` • ${sug.packSize}kg` : ''}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-zinc-400 truncate mt-0.5">
+                    {[sug.buyerName, sug.productName, sug.container].filter(Boolean).join(' • ')}
+                  </div>
+                </button>
+              ))
+            ) : (
+              <div className="px-3 py-2.5 text-xs text-zinc-500">No filled batches found</div>
+            )}
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
+
+export default AllDataDispatch;

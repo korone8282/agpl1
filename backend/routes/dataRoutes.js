@@ -19,7 +19,8 @@ const { createData,
         updateAppYear,
         getPouchMatch,
         getPouchMatchBatchSuggestions,
-        getFGStock } = require('../controllers/dailyData');
+        getFGStock,
+        getRecentFillingBatches } = require('../controllers/dailyData');
 
 startDailyDataDedupeScheduler();
 
@@ -31,6 +32,7 @@ router.post("/deduplicate", authorization, authAdmin, async (req, res) => {
 router.get("/app-year", getAppYear);
 router.put("/app-year", authorization, authorizeRoles('Admin', 'Manager'), updateAppYear);
 router.get("/fg-stock", getFGStock);
+router.get("/recent-filling-batches", getRecentFillingBatches);
 router.get("/pouch-match/suggestions", getPouchMatchBatchSuggestions);
 router.post("/pouch-match", getPouchMatch);
 router.post("/:string/:dayTime",createData);
