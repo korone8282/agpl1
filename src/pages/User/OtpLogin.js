@@ -45,19 +45,19 @@ const OtpLogin = () => {
     }
 
     const submitHandle = async() =>{
+        const toastId = toast.loading("Sending OTP...",{
+          position: 'top-center',
+        });
         try {
-
-          const toastId = toast.loading("Loading...",{
-            position: 'top-center',
-          });
-          
           await apiConnector(GENOTP_URL,"POST",formData);
 
           toast.dismiss(toastId);
-          toast("Otp sent to email");
+          toast.success("OTP sent to email");
 
           setshowOtp(1);
         } catch (error) {
+          toast.dismiss(toastId);
+          toast.error(error?.response?.data?.message || error.message || "Failed to send OTP");
           console.log("error sending otp",error);
         }
     }

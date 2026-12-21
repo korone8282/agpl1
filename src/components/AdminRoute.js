@@ -5,6 +5,9 @@ import { toast } from 'react-toastify';
 import { getUserRole } from '../utils/roles';
 
 const ROLE_BLOCKED_PATH_PREFIXES = {
+  Manager: [
+    '/admin/Financial-Dashboard',
+  ],
   Viewer: [
     '/admin/Create-Data-Filling',
     '/admin/Create-Data-Kitchen',
@@ -15,11 +18,13 @@ const ROLE_BLOCKED_PATH_PREFIXES = {
     '/admin/updateProfile',
     '/admin/BuyerList',
     '/admin/ProductList',
+    '/admin/Financial-Dashboard',
   ],
   Executive: [
     '/admin/Goods-Receipt',
     '/admin/BuyerList',
     '/admin/ProductList',
+    '/admin/Financial-Dashboard',
   ],
   Store: [
     '/admin/Create-Data-Filling',
@@ -29,6 +34,7 @@ const ROLE_BLOCKED_PATH_PREFIXES = {
     '/admin/Create-Exports',
     '/admin/BuyerList',
     '/admin/ProductList',
+    '/admin/Financial-Dashboard',
   ],
 };
 

@@ -1,5 +1,12 @@
 const express = require('express');
 const router = express.Router();
+const { authorization, authAdmin } = require('../middlewares/authorization');
+const {
+    getFinancialOverview,
+    upsertFinancialMonth,
+    copyPreviousFinancialMonth,
+    exportFinancialExcel
+} = require('../controllers/financialController');
 const multer = require('multer');
 const {
     getRawMaterials,
@@ -144,5 +151,11 @@ router.get('/batch-suggestions', getBatchSuggestions);
 // Slip Issue Excel Exports (Kitchen Requisition & Store Slip)
 router.post('/slips/kitchen-requisition', exportKitchenRequisitionSlip);
 router.post('/slips/store-slip', exportStoreSlip);
+
+// Admin-Only Monthly Financial Dashboard
+router.get('/financials', authorization, authAdmin, getFinancialOverview);
+router.get('/financials/export', authorization, authAdmin, exportFinancialExcel);
+router.put('/financials/:year/:month', authorization, authAdmin, upsertFinancialMonth);
+router.post('/financials/:year/:month/copy-previous', authorization, authAdmin, copyPreviousFinancialMonth);
 
 module.exports = router;

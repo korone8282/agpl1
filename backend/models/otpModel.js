@@ -2,34 +2,32 @@ const mongoose = require('mongoose');
 const mailSender = require('../utils/nodeMailer');
 
 const otpSchema = new mongoose.Schema({
-    email:{
+    email: {
         type: String,
-        required : true
+        required: true
     },
-    otp:{
+    otp: {
         type: String,
-        required:true,
+        required: true,
     },
     createdAt: {
         type: Date,
-        default: Date.now(),
-        expires: 5*60*1000,
+        default: Date.now,
+        expires: 300,
     },
-})
-
-async function sendMail(email,otp){
-try {
-    await mailSender(email,"Otp Verfication Email",otp);
-} catch (error) {
-    console.log("error while sending mail",error);
-    throw new error;
-}
-}
-
-otpSchema.pre("save", async function(){
-    await sendMail(this.email,this.otp);
 });
 
+async function sendMail(email, otp) {
+    try {
+        await mailSender(email, "OTP Verification Email", otp);
+    } catch (error) {
+        console.log("Error while sending OTP mail:", error.message);
+        throw error;
+    }
+}
 
+otpSchema.pre("save", async function () {
+    await sendMail(this.email, this.otp);
+});
 
-module.exports =  mongoose.model('OtpModel',otpSchema)
+module.exports = mongoose.model('OtpModel', otpSchema);

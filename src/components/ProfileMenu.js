@@ -7,7 +7,7 @@ import { googleLogout } from '@react-oauth/google';
 import { motion } from "framer-motion";
 import { apiConnector } from '../redux/Utils/apiConnector';
 import { LOGOUT_API } from '../redux/Utils/constants';
-import { canManageMasterData } from '../utils/roles';
+import { canManageMasterData, isAdminUser } from '../utils/roles';
 import './ProfileMenu.css';
 
 const ProfileMenu = ({ onClose }) => {
@@ -42,6 +42,7 @@ const ProfileMenu = ({ onClose }) => {
 
   const userId = userinfo?._id || userinfo?.id || '';
   const allowMaster = canManageMasterData(userinfo);
+  const isAdmin = isAdminUser(userinfo);
   const allowDirectory = true;
 
   const menuItems = [
@@ -63,6 +64,16 @@ const ProfileMenu = ({ onClose }) => {
             id: "product",
             label: "Product",
             action: () => navigate("/admin/ProductList"),
+            danger: false,
+          },
+        ]
+      : []),
+    ...(isAdmin
+      ? [
+          {
+            id: "financial-dashboard",
+            label: "Financials",
+            action: () => navigate("/admin/Financial-Dashboard"),
             danger: false,
           },
         ]

@@ -50,9 +50,9 @@ exports.sendOtp = async(req,res) => {
         });
 
     } catch (error) {
-       return res.status(403).json({
+       return res.status(500).json({
             success:false,
-            message:"error sending otp"
+            message:error?.message || "Failed to send OTP email"
          });
         }
 }
@@ -89,9 +89,9 @@ exports.sendVerifyOtp = async(req,res) => {
         });
 
     } catch (error) {
-       return res.status(403).json({
+       return res.status(500).json({
             success:false,
-            message:"error sending verification otp"
+            message:error?.message || "Failed to send verification OTP email"
          });
         }
 }
