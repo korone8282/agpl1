@@ -1,4 +1,4 @@
-import React, {useState, useEffect} from 'react'
+import React, { useState, useEffect, useMemo } from 'react';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { toast } from 'react-toastify';
 import { DATA_URL, CATEGORIES_URL, PRODUCT_URL } from '../../redux/Utils/constants';
@@ -6,21 +6,19 @@ import { setData, deleteData, emptyData } from '../../redux/Slices/localSlice';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
-import Loader from '../../components/Loader'
-import { Sun, Moon, CheckCheck, Trash2, CirclePlus } from "lucide-react";
-import { Button } from "../../components/Buttons";
-import { Input } from "../../components/Input";
-import { setDate, setMonth } from '../../redux/Slices/dateSlice';
+import Loader from '../../components/Loader';
+import { Sun, Moon, CheckCheck, Trash2, CirclePlus, Copy, RotateCcw } from 'lucide-react';
+import { Button } from '../../components/Buttons';
+import { Input } from '../../components/Input';
+import SearchSelect from '../../components/SearchSelect';
 
-const getFormattedDateValue = (dateState) => {
-  const raw = dateState?.date;
-  if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
-    return raw.trim();
-  }
+const normStr = (v) => String(v || '').trim().toLowerCase();
+
+const getTodayIsoDate = (activeYear) => {
   const now = new Date();
-  const year = Number(dateState?.year) || 2026;
-  const m = Number(dateState?.month) || (now.getMonth() + 1);
-  const d = Number(raw) > 0 && Number(raw) <= 31 ? Number(raw) : now.getDate();
+  const year = Number(activeYear) || now.getFullYear();
+  const m = now.getMonth() + 1;
+  const d = now.getDate();
   return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 };
 
@@ -37,6 +35,8 @@ const AllDataKitchen = () => {
   const [isDayShift, setIsDayShift] = useState(true);
 
   const date = useSelector(state=>state.data);
+  const [effectiveDate, setEffectiveDate] = useState(() => getTodayIsoDate(date?.year));
+  const [copiedPrevSnapshot, setCopiedPrevSnapshot] = useState(null);
 
   const currentSection = section.pathname.split("/")[2].split("-")[2];
 
@@ -110,7 +110,6 @@ const AllDataKitchen = () => {
     });
     
    try {
-    const effectiveDate = getFormattedDateValue(date);
     await apiConnector(`${DATA_URL}/Kitchen_${effectiveDate}/${dayArray[+!isDayShift]}`,"POST",initalData[val],{Authorization: `Bearer ${userinfo.token}`});
 
     dispatch(emptyData(val));
@@ -132,38 +131,144 @@ const AllDataKitchen = () => {
     }));
   }
 
-  const rowDataHandler = () =>{
+  const buyerOptions = useMemo(
+    () =>
+      (categories || [])
+        .slice()
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+        .map((cat) => ({
+          value: `${cat._id}-${cat.name}`,
+          label: cat.name,
+          raw: cat
+        })),
+    [categories]
+  );
 
-    formData.section = currentSection;
-    formData.buyer = formData.buyerName.split("-")[0];
-    formData.buyerName = formData.buyerName.split("-")[1];
-    
-    dispatch(setData({formData,val}));
-    
+  const productOptions = useMemo(() => {
+    const source = buyer
+      ? (products || []).filter((p) => normStr(p.buyer) === normStr(buyer))
+      : products || [];
+    return source
+      .slice()
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+      .map((prod) => ({
+        value: prod.name,
+        label: prod.name,
+        sublabel: !buyer ? prod.buyer || '' : '',
+        raw: prod
+      }));
+  }, [products, buyer]);
+
+  const handleBuyerSelect = (opt) => {
+    if (!opt) {
+      setbuyer('');
+      setformData((prev) => ({
+        ...prev,
+        buyerName: '',
+        productName: ''
+      }));
+      return;
+    }
+    setbuyer(opt.label);
+    setformData((prev) => ({
+      ...prev,
+      buyerName: opt.value,
+      productName: ''
+    }));
+  };
+
+  const handleProductSelect = (opt) => {
+    if (!opt) {
+      setformData((prev) => ({ ...prev, productName: '' }));
+      return;
+    }
+    let resolvedBuyerValue = formData.buyerName;
+    if (!buyer && opt.raw?.buyer) {
+      const matchedCat = categories.find((c) => normStr(c.name) === normStr(opt.raw.buyer));
+      if (matchedCat) {
+        setbuyer(matchedCat.name);
+        resolvedBuyerValue = `${matchedCat._id}-${matchedCat.name}`;
+      }
+    }
+    setformData((prev) => ({
+      ...prev,
+      buyerName: resolvedBuyerValue,
+      productName: opt.label
+    }));
+  };
+
+  const handleCopyPreviousRow = () => {
+    const existingRows = initalData[1] || [];
+    if (existingRows.length === 0) return;
+    const prevRow = existingRows[existingRows.length - 1];
+    const matchedCat = categories.find((c) => normStr(c.name) === normStr(prevRow.buyerName));
+    const resolvedBuyerLabel = matchedCat ? matchedCat.name : prevRow.buyerName || '';
+    const resolvedBuyerValue = matchedCat
+      ? `${matchedCat._id}-${matchedCat.name}`
+      : prevRow.buyer && prevRow.buyerName
+      ? `${prevRow.buyer}-${prevRow.buyerName}`
+      : '';
+
+    setCopiedPrevSnapshot({
+      buyer,
+      buyerName: formData.buyerName,
+      productName: formData.productName
+    });
+    setbuyer(resolvedBuyerLabel);
+    setformData((prev) => ({
+      ...prev,
+      buyerName: resolvedBuyerValue,
+      productName: prevRow.productName || ''
+    }));
+  };
+
+  const handleRevertCopyPrev = () => {
+    if (!copiedPrevSnapshot) return;
+    setbuyer(copiedPrevSnapshot.buyer || '');
+    setformData((prev) => ({
+      ...prev,
+      buyerName: copiedPrevSnapshot.buyerName || '',
+      productName: copiedPrevSnapshot.productName || ''
+    }));
+    setCopiedPrevSnapshot(null);
+  };
+
+  const rowDataHandler = () => {
+    const parts = String(formData.buyerName || '').split('-');
+    const rowPayload = {
+      ...formData,
+      section: currentSection,
+      buyer: parts[0] || '',
+      buyerName: parts.slice(1).join('-') || ''
+    };
+
+    dispatch(setData({ formData: rowPayload, val }));
+
+    setbuyer('');
+    setCopiedPrevSnapshot(null);
     setformData((prevData) => ({
       ...prevData,
-    buyer:"",
-    buyerName:"",
-    productName:"",
-    batch:"",
-    batchQuantity:"",
-    batchSize:"",
-    yield:"",
-    yieldLoss:"",
-    retortCycle:"",
-    pouchPerCycle:"",
-    empty:"",
-    filled:"",
-    pouchPacked:"",
-    box:"",
-    packSize:"",
-    pouchQuantity:"",
-    pouchLoss:"",
-    leaked:"",
-    foreignMatter:"",
-}));
-
-  }
+      buyer: '',
+      buyerName: '',
+      productName: '',
+      batch: '',
+      batchQuantity: '',
+      batchSize: '',
+      yield: '',
+      yieldLoss: '',
+      retortCycle: '',
+      pouchPerCycle: '',
+      empty: '',
+      filled: '',
+      pouchPacked: '',
+      box: '',
+      packSize: '',
+      pouchQuantity: '',
+      pouchLoss: '',
+      leaked: '',
+      foreignMatter: ''
+    }));
+  };
 
   function deleteRow(index){
     dispatch(deleteData({val,index}));  
@@ -194,14 +299,11 @@ const AllDataKitchen = () => {
               <span className="text-xs text-zinc-400 font-mono uppercase">Date:</span>
               <input
                 type="date"
-                value={getFormattedDateValue(date)}
+                value={effectiveDate}
                 name="date"
                 onChange={(e) => {
-                  const val = e.target.value;
-                  dispatch(setDate(val));
-                  if (val && val.includes('-')) {
-                    dispatch(setMonth(Number(val.split('-')[1])));
-                  }
+                  const v = e.target.value;
+                  if (v) setEffectiveDate(v);
                 }}
                 className="bg-transparent border-0 text-white text-xs font-mono focus:outline-none cursor-pointer"
               />
@@ -287,40 +389,23 @@ const AllDataKitchen = () => {
                       <CirclePlus className="h-5 w-5 text-primary" />
                     </TableCell>
                     <TableCell className="py-3">
-                      <select
-                        name="buyerName"
-                        className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
-                        value={formData.buyerName}
-                        onChange={(e) => {
-                          inputHandler(e);
-                          setbuyer(e.target.value.split("-")[1]);
-                        }}
-                      >
-                        <option value="">Select Buyer</option>
-                        {categories.map((val, index) => (
-                          <option value={`${val._id}-${val.name}`} key={index}>
-                            {val.name}
-                          </option>
-                        ))}
-                      </select>
+                      <SearchSelect
+                        value={buyer}
+                        options={buyerOptions}
+                        onChange={handleBuyerSelect}
+                        placeholder="Search buyer..."
+                        className="min-w-[140px]"
+                      />
                     </TableCell>
 
                     <TableCell className="py-3">
-                      <select
-                        name="productName"
-                        className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
+                      <SearchSelect
                         value={formData.productName}
-                        onChange={(e) => inputHandler(e)}
-                      >
-                        <option value="">Select Product</option>
-                        {products
-                          ?.filter((product) => product.buyer === buyer)
-                          .map((val, index) => (
-                            <option value={val.name} key={index}>
-                              {val.name}
-                            </option>
-                          ))}
-                      </select>
+                        options={productOptions}
+                        onChange={handleProductSelect}
+                        placeholder="Search product..."
+                        className="min-w-[165px]"
+                      />
                     </TableCell>
 
                     <TableCell className="py-3">
@@ -367,7 +452,32 @@ const AllDataKitchen = () => {
                         + Add
                       </button>
                     </TableCell>
-                    <TableCell className="py-3"></TableCell>
+                    <TableCell className="py-3 text-center">
+                      {initalData[1]?.length > 0 ? (
+                        copiedPrevSnapshot ? (
+                          <button
+                            type="button"
+                            onClick={handleRevertCopyPrev}
+                            title="Revert copied row values"
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 transition-all cursor-pointer"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleCopyPreviousRow}
+                            title="Copy Buyer & Product from previous row"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-primary/20 hover:text-primary text-zinc-300 border border-white/10 text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy Prev
+                          </button>
+                        )
+                      ) : (
+                        <span className="text-xs text-zinc-600 font-mono">—</span>
+                      )}
+                    </TableCell>
                   </TableRow>
                 </TableBody>
               </Table>

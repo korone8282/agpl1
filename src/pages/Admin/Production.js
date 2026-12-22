@@ -1,12 +1,15 @@
-import React, {useState, useEffect} from 'react'
+import React, { useState, useEffect, useMemo } from 'react';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import Loader from '../../components/Loader';
+import SearchSelect from '../../components/SearchSelect';
 import {toast} from 'react-toastify';
 import { useSelector } from 'react-redux';
 import { GOAL_URL } from '../../redux/Utils/constants'; 
 import { CATEGORIES_URL  } from '../../redux/Utils/constants';
 import { PRODUCT_URL } from '../../redux/Utils/constants';
 import styled from 'styled-components';
+
+const normStr = (v) => String(v || '').trim().toLowerCase();
 
 const Production = () => {
 
@@ -64,6 +67,30 @@ const Production = () => {
           [e.target.name]: e.target.value
         }));
       }
+
+      const buyerOptions = useMemo(
+        () =>
+          (categories || [])
+            .slice()
+            .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+            .map((c) => ({ value: c.name, label: c.name, raw: c })),
+        [categories]
+      );
+
+      const productOptions = useMemo(() => {
+        const source = info.buyerName
+          ? (products || []).filter((p) => normStr(p.buyer) === normStr(info.buyerName))
+          : products || [];
+        return source
+          .slice()
+          .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+          .map((p) => ({
+            value: p.name,
+            label: p.name,
+            sublabel: !info.buyerName ? p.buyer || '' : '',
+            raw: p
+          }));
+      }, [products, info.buyerName]);
 
   async function handleCreate(){
 
@@ -141,40 +168,39 @@ const Production = () => {
                 <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
                   Buyer Name
                 </label>
-                <select
-                  name="buyerName"
-                  className="w-full px-4 py-2.5 bg-black border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:border-primary transition-all"
+                <SearchSelect
                   value={info.buyerName}
-                  onChange={(e) => inputHandler(e)}
-                >
-                  <option value="">Select Buyer</option>
-                  {categories.map((val, index) => (
-                    <option value={val.name} key={index}>
-                      {val.name}
-                    </option>
-                  ))}
-                </select>
+                  options={buyerOptions}
+                  onChange={(opt) =>
+                    setInfo((prev) => ({
+                      ...prev,
+                      buyerName: opt ? opt.label : '',
+                      fname: ''
+                    }))
+                  }
+                  placeholder="Search buyer..."
+                  inputClassName="py-2.5 text-sm rounded-xl"
+                />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
                   Product Name
                 </label>
-                <select
-                  name="fname"
-                  className="w-full px-4 py-2.5 bg-black border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:border-primary transition-all"
+                <SearchSelect
                   value={info.fname}
-                  onChange={(e) => inputHandler(e)}
-                >
-                  <option value="">Select Product</option>
-                  {products
-                    ?.filter((product) => product.buyer === info.buyerName)
-                    .map((val, index) => (
-                      <option value={val.name} key={index}>
-                        {val.name}
-                      </option>
-                    ))}
-                </select>
+                  options={productOptions}
+                  onChange={(opt) =>
+                    setInfo((prev) => ({
+                      ...prev,
+                      buyerName:
+                        !prev.buyerName && opt?.raw?.buyer ? opt.raw.buyer : prev.buyerName,
+                      fname: opt ? opt.label : ''
+                    }))
+                  }
+                  placeholder="Search product..."
+                  inputClassName="py-2.5 text-sm rounded-xl"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

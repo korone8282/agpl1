@@ -6,10 +6,10 @@ import { DATA_URL, CATEGORIES_URL, PRODUCT_URL, EXPORT_URL } from '../../redux/U
 import { setData, deleteData, emptyData } from '../../redux/Slices/localSlice';
 import { useDispatch, useSelector } from 'react-redux';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Sun, Moon, CheckCheck, Trash2, CirclePlus } from 'lucide-react';
+import { Sun, Moon, CheckCheck, Trash2, CirclePlus, Copy, RotateCcw } from 'lucide-react';
 import { Button } from '../../components/Buttons';
 import { Input } from '../../components/Input';
-import { setDate, setMonth } from '../../redux/Slices/dateSlice';
+import SearchSelect from '../../components/SearchSelect';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
 import Loader from '../../components/Loader';
 
@@ -17,18 +17,11 @@ const BATCH_MONTH_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', '
 const BATCH_SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const LOT_LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
-const getFormattedDateValue = (dateState) => {
-  const raw = dateState?.date;
-  if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
-    return raw.trim();
-  }
+const getTodayIsoDate = (activeYear) => {
   const now = new Date();
-  const year = Number(dateState?.year) || now.getFullYear();
-  const hasValidDay = Number(raw) > 0 && Number(raw) <= 31;
-  const m = hasValidDay && Number(dateState?.month) >= 1 && Number(dateState?.month) <= 12
-    ? Number(dateState.month)
-    : now.getMonth() + 1;
-  const d = hasValidDay ? Number(raw) : now.getDate();
+  const year = Number(activeYear) || now.getFullYear();
+  const m = now.getMonth() + 1;
+  const d = now.getDate();
   return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 };
 
@@ -48,6 +41,49 @@ const buildAgBatchInfo = (isoDateStr, dayOffset = 0) => {
 
 const normStr = (v) => String(v || '').trim().toLowerCase();
 
+const getNextFillingBatchCode = (prevBatch) => {
+  const raw = String(prevBatch || '').trim();
+  if (!raw) return '';
+  const upper = raw.toUpperCase();
+
+  // Match AG{YY}{MonthLetter}{DD} with optional lot letter: e.g. AG26L21(B), AG26L21B, AG26L21(E), AG26L20
+  const agMatch = upper.match(/^AG(\d{2})([A-L])(\d{2})(?:\s*(\()?\s*([A-E])\s*(\))?)?$/);
+  if (agMatch) {
+    const [, yyStr, mLetter, ddStr, openParen, lotLetter] = agMatch;
+    if (!lotLetter) {
+      // No lot number (e.g. AG26L20) -> copy exact
+      return upper;
+    }
+    const useParens = Boolean(openParen);
+    const wrapLot = (lt) => (useParens ? `(${lt})` : lt);
+    const idx = LOT_LETTERS.indexOf(lotLetter);
+
+    if (idx >= 0 && idx < LOT_LETTERS.length - 1) {
+      return `AG${yyStr}${mLetter}${ddStr}${wrapLot(LOT_LETTERS[idx + 1])}`;
+    }
+
+    // Lot is E -> roll over to next calendar day with lot A
+    const monthIdx = BATCH_MONTH_LETTERS.indexOf(mLetter);
+    const nextDate = new Date(2000 + Number(yyStr), monthIdx, Number(ddStr) + 1);
+    const nextYY = String(nextDate.getFullYear()).slice(-2);
+    const nextMLetter = BATCH_MONTH_LETTERS[nextDate.getMonth()] || 'A';
+    const nextDD = String(nextDate.getDate()).padStart(2, '0');
+    return `AG${nextYY}${nextMLetter}${nextDD}${wrapLot('A')}`;
+  }
+
+  // Fallback for non-standard codes with trailing (A)-(D)
+  const genericLot = upper.match(/^(.*?)(\()([A-D])(\))$/);
+  if (genericLot) {
+    const [, base, , lot] = genericLot;
+    const idx = LOT_LETTERS.indexOf(lot);
+    if (idx >= 0 && idx < LOT_LETTERS.length - 1) {
+      return `${base}(${LOT_LETTERS[idx + 1]})`;
+    }
+  }
+
+  return upper;
+};
+
 const AllDataFilling = () => {
   const section = useLocation();
 
@@ -60,7 +96,8 @@ const AllDataFilling = () => {
   const dayArray = ['Day', 'Night'];
 
   const date = useSelector((state) => state.data);
-  const effectiveDate = getFormattedDateValue(date);
+  const [effectiveDate, setEffectiveDate] = useState(() => getTodayIsoDate(date?.year));
+  const [copiedPrevSnapshot, setCopiedPrevSnapshot] = useState(null);
 
   const currentSection = section.pathname.split('/')[2].split('-')[2];
 
@@ -278,21 +315,74 @@ const AllDataFilling = () => {
     }));
   };
 
-  const handleBuyerChange = (e) => {
-    const valStr = e.target.value;
-    const bName = valStr ? valStr.split('-').slice(1).join('-') : '';
-    setbuyer(bName);
-    setformData((prevData) => ({
-      ...prevData,
-      buyerName: valStr,
+  const buyerOptions = useMemo(
+    () =>
+      (categories || [])
+        .slice()
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+        .map((cat) => ({
+          value: `${cat._id}-${cat.name}`,
+          label: cat.name,
+          raw: cat
+        })),
+    [categories]
+  );
+
+  const productOptions = useMemo(() => {
+    const source = buyer
+      ? (products || []).filter((p) => normStr(p.buyer) === normStr(buyer))
+      : products || [];
+    return source
+      .slice()
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+      .map((prod) => ({
+        value: prod.name,
+        label: prod.name,
+        sublabel: !buyer ? prod.buyer || '' : '',
+        raw: prod
+      }));
+  }, [products, buyer]);
+
+  const handleBuyerSelect = (opt) => {
+    if (!opt) {
+      setbuyer('');
+      setformData((prev) => ({
+        ...prev,
+        buyerName: '',
+        productName: '',
+        container: ''
+      }));
+      return;
+    }
+    setbuyer(opt.label);
+    setformData((prev) => ({
+      ...prev,
+      buyerName: opt.value,
       productName: '',
       container: ''
     }));
   };
 
-  const handleProductChange = (e) => {
-    const prodName = e.target.value;
-    const selBuyer = normStr(buyer);
+  const handleProductSelect = (opt) => {
+    if (!opt) {
+      setformData((prev) => ({ ...prev, productName: '' }));
+      return;
+    }
+    const prodName = opt.label;
+    let resolvedBuyerLabel = buyer;
+    let resolvedBuyerValue = formData.buyerName;
+
+    // If user picked a product before picking a buyer, auto-select its matching buyer too
+    if (!resolvedBuyerLabel && opt.raw?.buyer) {
+      const matchedCat = categories.find((c) => normStr(c.name) === normStr(opt.raw.buyer));
+      if (matchedCat) {
+        resolvedBuyerLabel = matchedCat.name;
+        resolvedBuyerValue = `${matchedCat._id}-${matchedCat.name}`;
+        setbuyer(resolvedBuyerLabel);
+      }
+    }
+
+    const selBuyer = normStr(resolvedBuyerLabel);
     const selProd = normStr(prodName);
     setformData((prevData) => {
       let nextContainer = prevData.container;
@@ -310,10 +400,57 @@ const AllDataFilling = () => {
       }
       return {
         ...prevData,
+        buyerName: resolvedBuyerValue,
         productName: prodName,
         container: nextContainer
       };
     });
+  };
+
+  const handleCopyPreviousRow = () => {
+    const existingRows = initalData[2] || [];
+    if (existingRows.length === 0) return;
+    const prevRow = existingRows[existingRows.length - 1];
+    const matchedCat = categories.find((c) => normStr(c.name) === normStr(prevRow.buyerName));
+    const resolvedBuyerLabel = matchedCat ? matchedCat.name : prevRow.buyerName || '';
+    const resolvedBuyerValue = matchedCat
+      ? `${matchedCat._id}-${matchedCat.name}`
+      : prevRow.buyer && prevRow.buyerName
+      ? `${prevRow.buyer}-${prevRow.buyerName}`
+      : '';
+
+    setCopiedPrevSnapshot({
+      buyer,
+      buyerName: formData.buyerName,
+      productName: formData.productName,
+      container: formData.container,
+      batch: formData.batch,
+      packSize: formData.packSize
+    });
+    setbuyer(resolvedBuyerLabel);
+    setformData((prev) => ({
+      ...prev,
+      buyerName: resolvedBuyerValue,
+      productName: prevRow.productName || '',
+      container: prevRow.container || '',
+      batch: getNextFillingBatchCode(prevRow.batch),
+      packSize:
+        prevRow.packSize !== undefined && prevRow.packSize !== null ? String(prevRow.packSize) : ''
+    }));
+  };
+
+  const handleRevertCopyPrev = () => {
+    if (!copiedPrevSnapshot) return;
+    setbuyer(copiedPrevSnapshot.buyer || '');
+    setformData((prev) => ({
+      ...prev,
+      buyerName: copiedPrevSnapshot.buyerName || '',
+      productName: copiedPrevSnapshot.productName || '',
+      container: copiedPrevSnapshot.container || '',
+      batch: copiedPrevSnapshot.batch || '',
+      packSize: copiedPrevSnapshot.packSize || ''
+    }));
+    setCopiedPrevSnapshot(null);
   };
 
   const rowDataHandler = () => {
@@ -328,6 +465,7 @@ const AllDataFilling = () => {
     dispatch(setData({ formData: rowPayload, val }));
 
     setbuyer('');
+    setCopiedPrevSnapshot(null);
     setBatchSugOpen(false);
     setformData((prevData) => ({
       ...prevData,
@@ -387,10 +525,7 @@ const AllDataFilling = () => {
                 name="date"
                 onChange={(e) => {
                   const v = e.target.value;
-                  dispatch(setDate(v));
-                  if (v && v.includes('-')) {
-                    dispatch(setMonth(Number(v.split('-')[1])));
-                  }
+                  if (v) setEffectiveDate(v);
                 }}
                 className="bg-transparent border-0 text-white text-xs font-mono focus:outline-none cursor-pointer"
               />
@@ -490,37 +625,23 @@ const AllDataFilling = () => {
                     </TableCell>
 
                     <TableCell className="py-3">
-                      <select
-                        name="buyerName"
-                        className="w-full min-w-[130px] px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
-                        value={formData.buyerName}
-                        onChange={handleBuyerChange}
-                      >
-                        <option value="">Select Buyer</option>
-                        {categories.map((cat, index) => (
-                          <option value={`${cat._id}-${cat.name}`} key={index}>
-                            {cat.name}
-                          </option>
-                        ))}
-                      </select>
+                      <SearchSelect
+                        value={buyer}
+                        options={buyerOptions}
+                        onChange={handleBuyerSelect}
+                        placeholder="Search buyer..."
+                        className="min-w-[140px]"
+                      />
                     </TableCell>
 
                     <TableCell className="py-3">
-                      <select
-                        name="productName"
-                        className="w-full min-w-[150px] px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
+                      <SearchSelect
                         value={formData.productName}
-                        onChange={handleProductChange}
-                      >
-                        <option value="">Select Product</option>
-                        {products
-                          ?.filter((product) => product.buyer === buyer)
-                          .map((prod, index) => (
-                            <option value={prod.name} key={index}>
-                              {prod.name}
-                            </option>
-                          ))}
-                      </select>
+                        options={productOptions}
+                        onChange={handleProductSelect}
+                        placeholder="Search product..."
+                        className="min-w-[165px]"
+                      />
                     </TableCell>
 
                     <TableCell className="py-3">
@@ -648,7 +769,32 @@ const AllDataFilling = () => {
                       </button>
                     </TableCell>
 
-                    <TableCell className="py-3 text-center text-xs text-zinc-600 font-mono">—</TableCell>
+                    <TableCell className="py-3 text-center">
+                      {initalData[2]?.length > 0 ? (
+                        copiedPrevSnapshot ? (
+                          <button
+                            type="button"
+                            onClick={handleRevertCopyPrev}
+                            title="Revert copied row values"
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 transition-all cursor-pointer"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleCopyPreviousRow}
+                            title="Copy Buyer, Product, Container & Pack Size from previous row"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-primary/20 hover:text-primary text-zinc-300 border border-white/10 text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy Prev
+                          </button>
+                        )
+                      ) : (
+                        <span className="text-xs text-zinc-600 font-mono">—</span>
+                      )}
+                    </TableCell>
                   </TableRow>
                 </TableBody>
               </Table>

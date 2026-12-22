@@ -1,13 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { toast } from 'react-toastify';
 import { CATEGORIES_URL, PRODUCT_URL, EXPORT_URL } from '../../redux/Utils/constants';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
 import Loader from '../../components/Loader';
-import { CheckCheck, Trash2, CirclePlus, Box } from "lucide-react";
+import { CheckCheck, Trash2, CirclePlus, Box, Copy, RotateCcw } from "lucide-react";
 import { Input } from "../../components/Input";
+import SearchSelect from "../../components/SearchSelect";
 import { useSelector } from 'react-redux';
 import PageTransition from '../PageTransition';
+
+const normStr = (v) => String(v || '').trim().toLowerCase();
 
 const Exports = () => {
   const [products, setproducts] = useState([]);
@@ -23,6 +26,7 @@ const Exports = () => {
   const [type, setType] = useState("Export"); // "Export" | "Domestic"
   const [priority, setPriority] = useState(1);
   const [arr, setArr] = useState([]);
+  const [copiedPrevSnapshot, setCopiedPrevSnapshot] = useState(null);
 
   const { userinfo } = useSelector((state) => state.auth);
 
@@ -106,12 +110,65 @@ const Exports = () => {
       });
     });
 
+    setCopiedPrevSnapshot(null);
     setInfo({
       buyerName: "",
       productName: "",
       pouch: "",
       packSize: "",
     });
+  };
+
+  const buyerOptions = useMemo(
+    () =>
+      (categories || [])
+        .slice()
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+        .map((c) => ({ value: c.name, label: c.name, raw: c })),
+    [categories]
+  );
+
+  const productOptions = useMemo(() => {
+    const source = info.buyerName
+      ? (products || []).filter((p) => normStr(p.buyer) === normStr(info.buyerName))
+      : products || [];
+    return source
+      .slice()
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+      .map((p) => ({
+        value: p.name,
+        label: p.name,
+        sublabel: !info.buyerName ? p.buyer || '' : '',
+        raw: p
+      }));
+  }, [products, info.buyerName]);
+
+  const handleCopyPreviousRow = () => {
+    if (!arr.length) return;
+    const prevRow = arr[arr.length - 1];
+    setCopiedPrevSnapshot({
+      buyerName: info.buyerName,
+      productName: info.productName,
+      packSize: info.packSize
+    });
+    setInfo((prev) => ({
+      ...prev,
+      buyerName: prevRow.buyerName || '',
+      productName: prevRow.productName || '',
+      packSize:
+        prevRow.packSize !== undefined && prevRow.packSize !== null ? String(prevRow.packSize) : ''
+    }));
+  };
+
+  const handleRevertCopyPrev = () => {
+    if (!copiedPrevSnapshot) return;
+    setInfo((prev) => ({
+      ...prev,
+      buyerName: copiedPrevSnapshot.buyerName || '',
+      productName: copiedPrevSnapshot.productName || '',
+      packSize: copiedPrevSnapshot.packSize || ''
+    }));
+    setCopiedPrevSnapshot(null);
   };
 
   const deleteHandler = (target) => {
@@ -246,42 +303,38 @@ const Exports = () => {
                       </TableCell>
 
                       <TableCell className="py-3">
-                        <select
-                          className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
-                          name="buyerName"
+                        <SearchSelect
                           value={info.buyerName}
-                          onChange={(e) => inputHandler(e)}
-                        >
-                          <option value="">Select Buyer</option>
-                          {categories
-                            .slice()
-                            .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                            .map((val, index) => (
-                              <option value={`${val.name}`} key={index}>
-                                {val.name}
-                              </option>
-                            ))}
-                        </select>
+                          options={buyerOptions}
+                          onChange={(opt) =>
+                            setInfo((prev) => ({
+                              ...prev,
+                              buyerName: opt ? opt.label : '',
+                              productName: ''
+                            }))
+                          }
+                          placeholder="Search buyer..."
+                          className="min-w-[140px]"
+                        />
                       </TableCell>
 
                       <TableCell className="py-3">
-                        <select
-                          name="productName"
-                          className="w-full px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
+                        <SearchSelect
                           value={info.productName}
-                          onChange={(e) => inputHandler(e)}
-                        >
-                          <option value="">Select Product</option>
-                          {products
-                            ?.filter((product) => product.buyer === info.buyerName)
-                            .slice()
-                            .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                            .map((val, index) => (
-                              <option value={val.name} key={index}>
-                                {val.name}
-                              </option>
-                            ))}
-                        </select>
+                          options={productOptions}
+                          onChange={(opt) =>
+                            setInfo((prev) => ({
+                              ...prev,
+                              buyerName:
+                                !prev.buyerName && opt?.raw?.buyer
+                                  ? opt.raw.buyer
+                                  : prev.buyerName,
+                              productName: opt ? opt.label : ''
+                            }))
+                          }
+                          placeholder="Search product..."
+                          className="min-w-[165px]"
+                        />
                       </TableCell>
 
                       <TableCell className="py-3">
@@ -317,7 +370,32 @@ const Exports = () => {
                         </button>
                       </TableCell>
 
-                      <TableCell className="py-3 text-center text-xs text-zinc-600 font-mono">—</TableCell>
+                      <TableCell className="py-3 text-center">
+                        {arr.length > 0 ? (
+                          copiedPrevSnapshot ? (
+                            <button
+                              type="button"
+                              onClick={handleRevertCopyPrev}
+                              title="Revert copied row values"
+                              className="inline-flex items-center justify-center p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 transition-all cursor-pointer"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleCopyPreviousRow}
+                              title="Copy Buyer, Product & Pack Size from previous row"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-primary/20 hover:text-primary text-zinc-300 border border-white/10 text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy Prev
+                            </button>
+                          )
+                        ) : (
+                          <span className="text-xs text-zinc-600 font-mono">—</span>
+                        )}
+                      </TableCell>
                     </TableRow>
                   </TableBody>
                 </Table>
