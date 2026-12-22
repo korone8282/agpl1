@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { setDate, setMonth, setDays, setSection } from '../redux/Slices/dateSlice';
 import { Popover, PopoverContent, PopoverTrigger } from "./Popover";
 import { Button } from "./Buttons";
-import { ChevronDown, Layers, Calendar, CalendarDays } from "lucide-react";
+import { ChevronDown, Layers, Calendar, CalendarDays, Check } from "lucide-react";
+import { apiConnector } from '../redux/Utils/apiConnector';
+import { DATA_URL } from '../redux/Utils/constants';
 
 const DataLog = () => {
   const navigate = useNavigate();
@@ -38,6 +40,38 @@ const DataLog = () => {
     typeof data.date === 'string' && data.date.includes('-')
       ? Number(data.date.split('-')[2])
       : Number(data.date);
+
+  const [verificationDays, setVerificationDays] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadVerification() {
+      try {
+        const mNum = Number(data.month) || 1;
+        const res = await apiConnector(`${DATA_URL}/verification/${activeYear}/${mNum}?_t=${Date.now()}`, 'GET');
+        if (!cancelled && res.data?.success) {
+          setVerificationDays(Array.isArray(res.data.data) ? res.data.data : []);
+        }
+      } catch (err) {
+        if (!cancelled) setVerificationDays([]);
+      }
+    }
+    loadVerification();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeYear, data.month]);
+
+  const verifiedDaySet = useMemo(() => {
+    const set = new Set();
+    if (data.section !== 'Filling' && data.section !== 'Kitchen') return set;
+    verificationDays.forEach((d) => {
+      if (d?.bothVerified?.[data.section]) {
+        set.add(Number(d.day));
+      }
+    });
+    return set;
+  }, [verificationDays, data.section]);
 
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -109,23 +143,34 @@ const DataLog = () => {
           onClick={() => setIsOpen2(false)}
         >
           <div className="grid grid-cols-7 gap-1.5">
-            {Array.from({ length: currentMonthData.days }, (_, i) => i + 1).map((day) => (
-              <Button
-                key={day}
-                variant="ghost"
-                className={`w-8 h-8 p-0 text-xs font-mono rounded-lg transition-colors ${
-                  selectedDayNum === day
-                    ? "bg-primary text-black font-bold"
-                    : "text-zinc-300 hover:bg-white/10 hover:text-white"
-                }`}
-                onClick={() => {
-                  dispatch(setDate(day));
-                  navigate(`/admin/${data.section}/${data.month}`);
-                }}
-              >
-                {day}
-              </Button>
-            ))}
+            {Array.from({ length: currentMonthData.days }, (_, i) => i + 1).map((day) => {
+              const isBothVerified = verifiedDaySet.has(day);
+              return (
+                <Button
+                  key={day}
+                  variant="ghost"
+                  className={`relative w-8 h-8 p-0 text-xs font-mono rounded-lg transition-colors ${
+                    selectedDayNum === day
+                      ? "bg-primary text-black font-bold"
+                      : "text-zinc-300 hover:bg-white/10 hover:text-white"
+                  }`}
+                  onClick={() => {
+                    dispatch(setDate(day));
+                    navigate(`/admin/${data.section}/${data.month}`);
+                  }}
+                >
+                  {day}
+                  {isBothVerified && (
+                    <span
+                      title="Both shifts verified"
+                      className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-500 text-black flex items-center justify-center shadow"
+                    >
+                      <Check className="w-2 h-2 stroke-[3.5]" />
+                    </span>
+                  )}
+                </Button>
+              );
+            })}
           </div>
         </PopoverContent>
       </Popover>

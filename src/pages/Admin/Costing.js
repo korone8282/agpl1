@@ -12,12 +12,6 @@ import { DATA_URL } from '../../redux/Utils/constants';
 import { TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
 import PageTransition from '../PageTransition';
 
-function getPackSizeKg(val) {
-  const n = Number(val) || 0;
-  if (n <= 0) return 0.25;
-  if (n > 5) return n / 1000;
-  return n;
-}
 const ALL = "All";
 
 const months = [
@@ -75,7 +69,9 @@ function buildCostingRows(data) {
         kitchenWorkers: null,
         fillingWorkers: null,
         dispatchWorkers: null,
+        kitchenYieldKg: 0,
         pouchesProduced: 0,
+        pouchPacked: 0,
       });
     }
     return shiftMeta.get(key);
@@ -91,11 +87,8 @@ function buildCostingRows(data) {
         productName,
         shift,
         productionQty: 0,
-        wastagePouches: 0,
-        wastage: 0,
         pouchPacked: 0,
         pouchesProduced: 0,
-        filledPouchWeightKg: 0,
       });
     }
     return map.get(key);
@@ -117,7 +110,9 @@ function buildCostingRows(data) {
       }
       list.forEach(item => {
         const row = getRow(dateKey, dateLabel, item.buyerName, item.productName, shift);
-        row.productionQty += num(item.yield) * num(item.batchQuantity);
+        const yKg = num(item.yield) * num(item.batchQuantity);
+        row.productionQty += yKg;
+        meta.kitchenYieldKg += yKg;
       });
     } else if (section === 'Filling') {
       if (meta.fillingWorkers === null) {
@@ -126,12 +121,8 @@ function buildCostingRows(data) {
       list.forEach(item => {
         const row = getRow(dateKey, dateLabel, item.buyerName, item.productName, shift);
         const pouches = num(item.pouchQuantity);
-        const packSize = getPackSizeKg(item.packSize);
         row.pouchesProduced += pouches;
         meta.pouchesProduced += pouches;
-        row.wastagePouches += num(item.empty);
-        row.wastage += num(item.filled);
-        row.filledPouchWeightKg += pouches * (packSize + 0.005);
       });
     }
   });
@@ -154,7 +145,9 @@ function buildCostingRows(data) {
         const key = `${dateKey}|||${item.buyerName}|||${item.productName}|||${shift}`;
         if (map.has(key)) {
           const row = map.get(key);
-          row.pouchPacked += num(item.pouchPacked);
+          const packed = num(item.pouchPacked);
+          row.pouchPacked += packed;
+          meta.pouchPacked += packed;
         }
       });
     }
@@ -169,15 +162,12 @@ function buildCostingRows(data) {
       const fillingCost = fillingWorkers * 900;
       const kitchenCost = kitchenWorkers * 900;
       const dispatchCost = dispatchWorkers * 900;
+      const kitchenCostPerKg = meta.kitchenYieldKg > 0 ? kitchenCost / meta.kitchenYieldKg : 0;
+      const fillingCostPerPouch = meta.pouchesProduced > 0 ? fillingCost / meta.pouchesProduced : 0;
       const costingPerPouch = meta.pouchesProduced > 0
         ? (kitchenCost + fillingCost) / meta.pouchesProduced
         : 0;
-
-      // Production Quantity (Kg) = (pouches filled * (pack size + 0.005)) + wastage (Kg)
-      const productionQuantityKg = Number(row.filledPouchWeightKg) + Number(row.wastage);
-
-      // Variance = Kitchen Yield Qty - Production Quantity (Kg)
-      const variance = Number(row.productionQty) - Number(productionQuantityKg);
+      const dispatchCostPerPouch = meta.pouchPacked > 0 ? dispatchCost / meta.pouchPacked : 0;
 
       return {
         ...row,
@@ -187,9 +177,10 @@ function buildCostingRows(data) {
         fillingCost,
         kitchenCost,
         dispatchCost,
+        kitchenCostPerKg,
+        fillingCostPerPouch,
         costingPerPouch,
-        productionQuantityKg,
-        variance,
+        dispatchCostPerPouch,
       };
     })
     .sort((a, b) =>
@@ -298,12 +289,8 @@ const Costing = () => {
 
       return {
         productionQty: acc.productionQty + row.productionQty,
-        wastagePouches: acc.wastagePouches + row.wastagePouches,
-        wastage: acc.wastage + row.wastage,
-        productionQuantityKg: acc.productionQuantityKg + row.productionQuantityKg,
         pouchesProduced: acc.pouchesProduced + row.pouchesProduced,
         pouchPacked: acc.pouchPacked + row.pouchPacked,
-        variance: acc.variance + row.variance,
         fillingWorkers: acc.fillingWorkers + (isNewShift ? row.fillingWorkers : 0),
         fillingCost: acc.fillingCost + (isNewShift ? row.fillingCost : 0),
         kitchenWorkers: acc.kitchenWorkers + (isNewShift ? row.kitchenWorkers : 0),
@@ -317,20 +304,19 @@ const Costing = () => {
       fillingCost: 0,
       kitchenWorkers: 0,
       kitchenCost: 0,
-      wastagePouches: 0,
-      wastage: 0,
-      productionQuantityKg: 0,
       pouchesProduced: 0,
       pouchPacked: 0,
       dispatchWorkers: 0,
       dispatchCost: 0,
-      variance: 0,
     });
   }, [rows]);
 
+  const totalKitchenCostPerKg = totals.productionQty > 0 ? totals.kitchenCost / totals.productionQty : 0;
+  const totalFillingCostPerPouch = totals.pouchesProduced > 0 ? totals.fillingCost / totals.pouchesProduced : 0;
   const totalCostingPerPouch = totals.pouchesProduced > 0
     ? (totals.fillingCost + totals.kitchenCost) / totals.pouchesProduced
     : 0;
+  const totalDispatchCostPerPouch = totals.pouchPacked > 0 ? totals.dispatchCost / totals.pouchPacked : 0;
 
   const stickyHeadClass = "sticky top-0 z-30 bg-[#141414] text-zinc-400 text-xs font-mono py-3.5 px-3 text-left border-b border-white/10 shadow-[0_1px_0_0_rgba(255,255,255,0.15)] whitespace-nowrap";
 
@@ -492,43 +478,29 @@ const Costing = () => {
           </div>
 
           {/* Quick KPI Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10">
-              <span className="text-[13px] font-mono uppercase text-zinc-400 block mb-1">Pouches Produced</span>
-              <span className="text-xl font-bold font-mono text-white">{formatInt(totals.pouchesProduced)}</span>
-              <span className="text-[12px] text-zinc-500 block mt-0.5">Total units packed</span>
-            </div>
-
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[13px] font-mono uppercase text-zinc-400 block mb-1">Kitchen Yield</span>
               <span className="text-xl font-bold font-mono text-white">{formatNum(totals.productionQty)} Kg</span>
-              <span className="text-[12px] text-zinc-500 block mt-0.5">Kitchen output</span>
+              <span className="text-[12px] text-zinc-500 block mt-0.5">₹{formatNum(totalKitchenCostPerKg, 3)} / Kg</span>
             </div>
 
             <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10">
-              <span className="text-[13px] font-mono uppercase text-zinc-400 block mb-1">Material Wastage</span>
-              <span className="text-xl font-bold font-mono text-amber-400">{formatNum(totals.wastage)} Kg</span>
-              <span className="text-[12px] text-zinc-500 block mt-0.5">{formatInt(totals.wastagePouches)} empty/leaked</span>
+              <span className="text-[13px] font-mono uppercase text-zinc-400 block mb-1">Pouches Filled</span>
+              <span className="text-xl font-bold font-mono text-white">{formatInt(totals.pouchesProduced)}</span>
+              <span className="text-[12px] text-zinc-500 block mt-0.5">₹{formatNum(totalFillingCostPerPouch, 3)} / P</span>
             </div>
 
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10">
-              <span className="text-[13px] font-mono uppercase text-cyan-400 block mb-1">Production Qty</span>
-              <span className="text-xl font-bold font-mono text-cyan-400">{formatNum(totals.productionQuantityKg)} Kg</span>
-              <span className="text-[12px] text-zinc-500 block mt-0.5">Pouches × (Pack Size + 0.005) + Wastage</span>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10">
-              <span className="text-[13px] font-mono uppercase text-zinc-400 block mb-1">Net Variance</span>
-              <span className={`text-xl font-bold font-mono ${totals.variance < 0 ? "text-rose-400" : "text-emerald-400"}`}>
-                {formatNum(totals.variance)} Kg
-              </span>
-              <span className="text-[12px] text-zinc-500 block mt-0.5">Kitchen - Production</span>
-            </div>
-
-            <div className="p-4 rounded-xl bg-primary/10 border border-primary/20 col-span-2 sm:col-span-1">
-              <span className="text-[13px] font-mono uppercase text-primary block mb-1">Avg Cost / Pouch</span>
+            <div className="p-4 rounded-xl bg-primary/10 border border-primary/20">
+              <span className="text-[13px] font-mono uppercase text-primary block mb-1">Final Cost / P</span>
               <span className="text-xl font-bold font-mono text-primary">₹{formatNum(totalCostingPerPouch, 3)}</span>
-              <span className="text-[12px] text-primary/70 block mt-0.5">Kitchen + Filling labor</span>
+              <span className="text-[12px] text-primary/70 block mt-0.5">Kitchen + Filling</span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10">
+              <span className="text-[13px] font-mono uppercase text-zinc-400 block mb-1">Pouches Packed</span>
+              <span className="text-xl font-bold font-mono text-white">{formatInt(totals.pouchPacked)}</span>
+              <span className="text-[12px] text-zinc-500 block mt-0.5">₹{formatNum(totalDispatchCostPerPouch, 3)} / P</span>
             </div>
           </div>
 
@@ -549,17 +521,13 @@ const Costing = () => {
                       <TableHead className={stickyHeadClass}>Shift</TableHead>
                       <TableHead className={stickyHeadClass}>Buyer</TableHead>
                       <TableHead className={stickyHeadClass}>Product Name</TableHead>
-                      <TableHead className={`${stickyHeadClass} border-l`}>Yield Qty (Kg)</TableHead>
-                      <TableHead className={stickyHeadClass}>Pouches</TableHead>
-                      <TableHead className={stickyHeadClass}>Wastage (P)</TableHead>
-                      <TableHead className={stickyHeadClass}>Wastage (Kg)</TableHead>
-                      <TableHead className={stickyHeadClass}>Production Qty (Kg)</TableHead>
-                      <TableHead className={stickyHeadClass}>Variance (Kg)</TableHead>
-                      <TableHead className={`${stickyHeadClass} border-l`}>Fill Workers</TableHead>
-                      <TableHead className={stickyHeadClass}>Fill Cost/P</TableHead>
+                      <TableHead className={`${stickyHeadClass} border-l`}>Kitchen Yield (Kg)</TableHead>
                       <TableHead className={stickyHeadClass}>Kitch Workers</TableHead>
                       <TableHead className={stickyHeadClass}>Kitch Cost/Kg</TableHead>
-                      <TableHead className={`${stickyHeadClass} text-primary font-bold`}>Cost/Pouch</TableHead>
+                      <TableHead className={`${stickyHeadClass} border-l`}>Pouches Filled</TableHead>
+                      <TableHead className={stickyHeadClass}>Fill Workers</TableHead>
+                      <TableHead className={stickyHeadClass}>Fill Cost/P</TableHead>
+                      <TableHead className={`${stickyHeadClass} border-l text-primary font-bold`}>Final Cost/P</TableHead>
                       <TableHead className={`${stickyHeadClass} border-l`}>Packed</TableHead>
                       <TableHead className={stickyHeadClass}>Disp Workers</TableHead>
                       <TableHead className={stickyHeadClass}>Disp Cost/P</TableHead>
@@ -605,24 +573,11 @@ const Costing = () => {
                               )}
                               <TableCell className={`text-xs font-semibold text-zinc-300 py-3 ${hoverBg}`}>{row.buyerName}</TableCell>
                               <TableCell className={`text-xs text-white py-3 ${hoverBg}`}>{row.productName}</TableCell>
-                              <TableCell className={`border-l border-white/5 font-mono text-xs text-zinc-300 py-3 ${hoverBg}`}>{formatNum(row.productionQty)}</TableCell>
-                              <TableCell className={`font-mono text-xs text-white py-3 ${hoverBg}`}>{formatInt(row.pouchesProduced)}</TableCell>
-                              <TableCell className={`font-mono text-xs text-zinc-400 py-3 ${hoverBg}`}>{formatInt(row.wastagePouches)}</TableCell>
-                              <TableCell className={`font-mono text-xs text-amber-400 py-3 ${hoverBg}`}>{formatNum(row.wastage)}</TableCell>
-                              <TableCell className={`font-mono text-xs text-cyan-400 font-semibold py-3 ${hoverBg}`}>{formatNum(row.productionQuantityKg)}</TableCell>
-                              <TableCell className={`font-mono text-xs py-3 ${hoverBg} ${row.variance < 0 ? "text-rose-400 font-semibold" : "text-emerald-400"}`}>
-                                {formatNum(row.variance)}
+
+                              {/* Kitchen Section (same layout as Dispatch) */}
+                              <TableCell className={`border-l border-white/5 font-mono text-xs text-zinc-300 py-3 ${hoverBg}`}>
+                                {formatNum(row.productionQty)}
                               </TableCell>
-                              {row.isFirstInGroup && (
-                                <TableCell rowSpan={row.groupSpan} className={`border-l border-white/10 ${mergeCell}`}>
-                                  {formatInt(row.fillingWorkers)}
-                                </TableCell>
-                              )}
-                              {row.isFirstInGroup && (
-                                <TableCell rowSpan={row.groupSpan} className={mergeCell}>
-                                  ₹{formatNum((row.fillingCost) / row.pouchesProduced)}
-                                </TableCell>
-                              )}
                               {row.isFirstInGroup && (
                                 <TableCell rowSpan={row.groupSpan} className={mergeCell}>
                                   {formatInt(row.kitchenWorkers)}
@@ -630,15 +585,36 @@ const Costing = () => {
                               )}
                               {row.isFirstInGroup && (
                                 <TableCell rowSpan={row.groupSpan} className={mergeCell}>
-                                  ₹{formatNum((row.kitchenCost) / row.productionQty)}
+                                  ₹{formatNum(row.kitchenCostPerKg)}
+                                </TableCell>
+                              )}
+
+                              {/* Filling Section (same layout as Dispatch) */}
+                              <TableCell className={`border-l border-white/5 font-mono text-xs text-white py-3 ${hoverBg}`}>
+                                {formatInt(row.pouchesProduced)}
+                              </TableCell>
+                              {row.isFirstInGroup && (
+                                <TableCell rowSpan={row.groupSpan} className={mergeCell}>
+                                  {formatInt(row.fillingWorkers)}
                                 </TableCell>
                               )}
                               {row.isFirstInGroup && (
-                                <TableCell rowSpan={row.groupSpan} className={`${mergeCell} text-primary font-bold`}>
+                                <TableCell rowSpan={row.groupSpan} className={mergeCell}>
+                                  ₹{formatNum(row.fillingCostPerPouch)}
+                                </TableCell>
+                              )}
+
+                              {/* Combined Kitchen + Filling Final Cost/P */}
+                              {row.isFirstInGroup && (
+                                <TableCell rowSpan={row.groupSpan} className={`border-l border-white/10 ${mergeCell} text-primary font-bold`}>
                                   ₹{formatNum(row.costingPerPouch, 3)}
                                 </TableCell>
                               )}
-                              <TableCell className={`border-l border-white/5 font-mono text-xs text-zinc-300 py-3 ${hoverBg}`}>{formatInt(row.pouchPacked)}</TableCell>
+
+                              {/* Dispatch Section */}
+                              <TableCell className={`border-l border-white/5 font-mono text-xs text-zinc-300 py-3 ${hoverBg}`}>
+                                {formatInt(row.pouchPacked)}
+                              </TableCell>
                               {row.isFirstInGroup && (
                                 <TableCell rowSpan={row.groupSpan} className={mergeCell}>
                                   {formatInt(row.dispatchWorkers)}
@@ -646,7 +622,7 @@ const Costing = () => {
                               )}
                               {row.isFirstInGroup && (
                                 <TableCell rowSpan={row.groupSpan} className={mergeCell}>
-                                  ₹{formatNum((row.dispatchCost) / row.pouchPacked)}
+                                  ₹{formatNum(row.dispatchCostPerPouch)}
                                 </TableCell>
                               )}
                             </TableRow>
@@ -656,24 +632,20 @@ const Costing = () => {
                         <TableRow className="font-mono text-xs font-bold bg-[#141414] border-t-2 border-white/20 text-white">
                           <TableCell colSpan={4} className="py-4 text-primary uppercase tracking-wider">Month Summary Total:</TableCell>
                           <TableCell className="border-l border-white/10 py-4">{formatNum(totals.productionQty)}</TableCell>
-                          <TableCell className="py-4">{formatInt(totals.pouchesProduced)}</TableCell>
-                          <TableCell className="py-4">{formatInt(totals.wastagePouches)}</TableCell>
-                          <TableCell className="py-4 text-amber-400">{formatNum(totals.wastage)}</TableCell>
-                          <TableCell className="py-4 text-cyan-400 font-bold">{formatNum(totals.productionQuantityKg)}</TableCell>
-                          <TableCell className={`py-4 ${totals.variance < 0 ? "text-rose-400" : "text-emerald-400"}`}>{formatNum(totals.variance)}</TableCell>
-                          <TableCell className="border-l border-white/10 py-4">{formatInt(totals.fillingWorkers)}</TableCell>
-                          <TableCell className="py-4">₹{formatNum((totals.fillingCost) / totals.pouchesProduced)}</TableCell>
-                          <TableCell className="py-4">{formatInt(totals.kitchenWorkers)}</TableCell>
-                          <TableCell className="py-4">₹{formatNum((totals.kitchenCost) / totals.productionQty)}</TableCell>
-                          <TableCell className="py-4 text-primary font-black">₹{formatNum(totalCostingPerPouch, 3)}</TableCell>
+                          <TableCell className="py-4 text-center">{formatInt(totals.kitchenWorkers)}</TableCell>
+                          <TableCell className="py-4 text-center">₹{formatNum(totalKitchenCostPerKg)}</TableCell>
+                          <TableCell className="border-l border-white/10 py-4">{formatInt(totals.pouchesProduced)}</TableCell>
+                          <TableCell className="py-4 text-center">{formatInt(totals.fillingWorkers)}</TableCell>
+                          <TableCell className="py-4 text-center">₹{formatNum(totalFillingCostPerPouch)}</TableCell>
+                          <TableCell className="border-l border-white/10 py-4 text-center text-primary font-black">₹{formatNum(totalCostingPerPouch, 3)}</TableCell>
                           <TableCell className="border-l border-white/10 py-4">{formatInt(totals.pouchPacked)}</TableCell>
-                          <TableCell className="py-4">{formatInt(totals.dispatchWorkers)}</TableCell>
-                          <TableCell className="py-4">₹{formatNum((totals.dispatchCost) / totals.pouchPacked)}</TableCell>
+                          <TableCell className="py-4 text-center">{formatInt(totals.dispatchWorkers)}</TableCell>
+                          <TableCell className="py-4 text-center">₹{formatNum(totalDispatchCostPerPouch)}</TableCell>
                         </TableRow>
                       </>
                     ) : (
                       <TableRow>
-                        <TableCell colSpan={18} className="text-center py-12 text-zinc-400 text-sm">
+                        <TableCell colSpan={14} className="text-center py-12 text-zinc-400 text-sm">
                           No matching records found for the selected filters.
                         </TableCell>
                       </TableRow>

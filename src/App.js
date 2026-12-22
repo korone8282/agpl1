@@ -24,7 +24,6 @@ import DvN from './pages/Admin/DvN'
 import ContainerAnalytics from './pages/Admin/ContainerAnalytics'
 import ProductionGoal from './pages/Admin/ProductionGoal'
 import Production from './pages/Admin/Production'
-import Inventory from './pages/Admin/Inventory'
 import ProductData from './pages/Admin/ProductData'
 import Left from './pages/Admin/Left'
 import DispatchReport from './pages/Admin/DispatchReport'
@@ -38,6 +37,7 @@ import Graph from './pages/Admin/Graph'
 import Dispatched from './pages/Admin/Dispatched'
 import PouchMatch from './pages/Admin/PouchMatch'
 import FGStock from './pages/Admin/FGStock'
+import VerifyData from './pages/Admin/VerifyData'
 import Pouch from './pages/Admin/Pouch'
 import Costing from './pages/Admin/Costing'
 import RawMaterials from './pages/Admin/RawMaterials'
@@ -82,7 +82,8 @@ const App = () => {
    <Route path='ProductData' element={<ProductData/>} />
    <Route path='Left' element={<Left/>} />
    <Route path='FG-Stock' element={<FGStock/>} />
-   <Route path='Filling-List' element={<Inventory/>} />
+   <Route path='Verify-Data' element={<VerifyData/>} />
+   <Route path='Filling-List' element={<VerifyData/>} />
    <Route path='updateProfile/:id' element={<UpdateProfile/>} />
    <Route path='Monthly-Data' element={<Monthly/>} />
    <Route path='Production-Goal' element={<ProductionGoal/>} />

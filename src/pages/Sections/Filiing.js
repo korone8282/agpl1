@@ -4,7 +4,7 @@ import { apiConnector } from '../../redux/Utils/apiConnector';
 import { DATA_URL } from '../../redux/Utils/constants';
 import { useSelector } from 'react-redux';
 import Loader from '../../components/Loader'
-import { Sun, Moon } from "lucide-react";
+import { Sun, Moon, CheckCircle2, XCircle } from "lucide-react";
 import { Button } from "../../components/Buttons";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
 import PageTransition from '../PageTransition';
@@ -18,8 +18,16 @@ const Filiing = () => {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(1);
   const [error, setError] = useState(0);
+  const [verificationMap, setVerificationMap] = useState({});
 
   const {userinfo} = useSelector(state=>state.auth);
+
+  const activeYear = Number(date?.year) || 2026;
+  const activeMonth = Number(date?.month) || (new Date().getMonth() + 1);
+  const activeDay =
+    typeof date?.date === 'string' && date.date.includes('-')
+      ? Number(date.date.split('-')[2])
+      : Number(date?.date);
 
   useEffect(() => {
     
@@ -38,7 +46,31 @@ const Filiing = () => {
   getData();
   }, [date,userinfo.token]);
 
-  const sectionData = data.length ? data.filter( item => item.sectionMain === "Filling" && item.dayTime === `${dayArray[+!isDayShift]}`) : [];
+  useEffect(() => {
+    let cancelled = false;
+    async function getVerification() {
+      try {
+        const res = await apiConnector(`${DATA_URL}/verification/${activeYear}/${activeMonth}?_t=${Date.now()}`, "GET");
+        if (!cancelled && res.data?.success && Array.isArray(res.data.data)) {
+          const map = {};
+          res.data.data.forEach((d) => {
+            map[Number(d.day)] = d;
+          });
+          setVerificationMap(map);
+        }
+      } catch (err) {
+        if (!cancelled) setVerificationMap({});
+      }
+    }
+    getVerification();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeYear, activeMonth]);
+
+  const activeShift = dayArray[+!isDayShift];
+  const isShiftVerified = verificationMap[activeDay]?.status?.Filling?.[activeShift] === 'verified';
+  const sectionData = data.length ? data.filter( item => item.sectionMain === "Filling" && item.dayTime === `${activeShift}`) : [];
 
   return (
     <PageTransition>
@@ -53,8 +85,21 @@ const Filiing = () => {
                 </span>
                 <span className="text-zinc-500 text-xs font-mono">• Pouch Packaging & Seal Inspection</span>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Filling Daily Log: <span className="text-primary">{date.date}-{date.month}-{date.year || 2026}</span>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex flex-wrap items-center gap-2.5">
+                <span>
+                  Filling Daily Log: <span className="text-primary">{date.date}-{date.month}-{date.year || 2026}</span>
+                </span>
+                {isShiftVerified ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/35">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Verified
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-500/35">
+                    <XCircle className="w-3.5 h-3.5" />
+                    Unverified
+                  </span>
+                )}
               </h1>
               <p className="text-zinc-400 text-xs sm:text-sm mt-1">
                 Production pouches produced, pouch/product wastage loss, and workforce cost per unit.

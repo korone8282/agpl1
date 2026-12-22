@@ -14,7 +14,7 @@ const ALL_DASHBOARD_VIEW_KEYS = [
   'Pouch-Match',
   'ProductData',
   'FG-Stock',
-  'Filling-List',
+  'Verify-Data',
   'Raw-Materials',
   'Recipe-Master',
   'Purchase-Planner',

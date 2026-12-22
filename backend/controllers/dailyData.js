@@ -1,6 +1,7 @@
 require("dotenv").config();
 const Data = require('../models/dataModel');
 const Container = require('../models/containerModel');
+const DataVerification = require('../models/dataVerificationModel');
 const { getActiveYear, setActiveYear, getDaysInMonth } = require('../utils/appYear');
 const { syncAllProductsPouchLedger } = require('./product');
 
@@ -971,6 +972,352 @@ exports.getRecentFillingBatches = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: error.message || 'Failed to fetch recent filling batches'
+        });
+    }
+};
+
+const VERIFY_SECTIONS = ['Filling', 'Kitchen'];
+const VERIFY_SHIFTS = ['Day', 'Night'];
+const VALID_VERIFY_STATUSES = new Set(['unverified', 'verified', 'missing', 'holiday']);
+
+function normalizeVerifySection(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (s === 'filling') return 'Filling';
+    if (s === 'kitchen') return 'Kitchen';
+    return null;
+}
+
+function normalizeVerifyShift(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (s === 'night') return 'Night';
+    if (s === 'day') return 'Day';
+    return null;
+}
+
+function getTodayIstKey() {
+    const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    return nowIst.toISOString().slice(0, 10);
+}
+
+function getPackSizeKg(val) {
+    const n = Number(val) || 0;
+    if (n <= 0) return 0.25;
+    if (n > 5) return n / 1000;
+    return n;
+}
+
+function buildDayPreviewRows(docsForDay = []) {
+    const map = new Map();
+
+    const getRow = (shift, buyerName, productName) => {
+        const bClean = String(buyerName || '').trim();
+        const pClean = String(productName || '').trim();
+        const key = `${shift}|||${bClean.toLowerCase()}|||${pClean.toLowerCase()}`;
+        if (!map.has(key)) {
+            map.set(key, {
+                shift,
+                buyerName: bClean,
+                productName: pClean,
+                pouchesFilled: 0,
+                filledPouchWeightKg: 0,
+                yieldKg: 0,
+                wastageKg: 0,
+                wastageP: 0
+            });
+        }
+        return map.get(key);
+    };
+
+    for (const doc of docsForDay) {
+        const sec = normalizeVerifySection(doc.sectionMain);
+        if (sec !== 'Kitchen' && sec !== 'Filling') continue;
+        const shift = normalizeVerifyShift(doc.dayTime) || 'Day';
+        const list = Array.isArray(doc.dataList) ? doc.dataList : [];
+        for (const item of list) {
+            if (!item) continue;
+            const row = getRow(shift, item.buyerName, item.productName);
+            if (sec === 'Kitchen') {
+                row.yieldKg += (Number(item.yield) || 0) * (Number(item.batchQuantity) || 0);
+            } else if (sec === 'Filling') {
+                const pouches = Number(item.pouchQuantity) || 0;
+                const packSize = getPackSizeKg(item.packSize);
+                row.pouchesFilled += pouches;
+                row.wastageP += Number(item.empty) || 0;
+                row.wastageKg += Number(item.filled) || 0;
+                row.filledPouchWeightKg += pouches * (packSize + 0.005);
+            }
+        }
+    }
+
+    return Array.from(map.values())
+        .map((r) => {
+            const productionQty = Number(r.filledPouchWeightKg) + Number(r.wastageKg);
+            const variance = Number(r.yieldKg) - productionQty;
+            return {
+                shift: r.shift,
+                buyerName: r.buyerName,
+                productName: r.productName,
+                pouchesFilled: Math.round(r.pouchesFilled),
+                productionQty: Number(productionQty.toFixed(2)),
+                yieldKg: Number(r.yieldKg.toFixed(2)),
+                wastageKg: Number(r.wastageKg.toFixed(2)),
+                wastageP: Math.round(r.wastageP),
+                variance: Number(variance.toFixed(2))
+            };
+        })
+        .sort((a, b) => {
+            const shiftRank = (s) => (s === 'Day' ? 0 : 1);
+            if (shiftRank(a.shift) !== shiftRank(b.shift)) {
+                return shiftRank(a.shift) - shiftRank(b.shift);
+            }
+            const bCmp = a.buyerName.localeCompare(b.buyerName);
+            if (bCmp !== 0) return bCmp;
+            return a.productName.localeCompare(b.productName);
+        });
+}
+
+function buildDayVerificationPayload({ dateKey, year, month, day, todayKey, savedDoc, dataCountsForDay, previewRows = [] }) {
+    const isFuture = dateKey > todayKey;
+    const status = {};
+    const hasData = {};
+    const rowCounts = {};
+    const bothVerified = {};
+
+    for (const sec of VERIFY_SECTIONS) {
+        status[sec] = {};
+        hasData[sec] = {};
+        rowCounts[sec] = {};
+
+        for (const shift of VERIFY_SHIFTS) {
+            const count = Number(dataCountsForDay?.[sec]?.[shift]) || 0;
+            const exists = count > 0;
+            rowCounts[sec][shift] = count;
+            hasData[sec][shift] = exists;
+
+            const saved = savedDoc?.[sec]?.[shift] || null;
+            if (saved && VALID_VERIFY_STATUSES.has(saved)) {
+                status[sec][shift] = saved;
+            } else if (exists) {
+                status[sec][shift] = 'unverified';
+            } else if (isFuture) {
+                status[sec][shift] = 'empty';
+            } else {
+                status[sec][shift] = 'missing';
+            }
+        }
+
+        bothVerified[sec] = status[sec].Day === 'verified' && status[sec].Night === 'verified';
+    }
+
+    return {
+        dateKey,
+        year,
+        month,
+        day,
+        isFuture,
+        status,
+        hasData,
+        rowCounts,
+        bothVerified,
+        previewRows,
+        remarks: savedDoc?.remarks || ''
+    };
+}
+
+exports.getMonthlyVerification = async (req, res) => {
+    try {
+        const activeYear = await getActiveYear(req);
+        const year = Number(req.params.year) || activeYear;
+        const month = Number(req.params.month);
+
+        if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
+            return res.status(400).json({
+                success: false,
+                message: 'Valid year and month (1-12) are required'
+            });
+        }
+
+        const daysInMonth = getDaysInMonth(year, month);
+        const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
+        const endDate = new Date(Date.UTC(year, month - 1, daysInMonth, 23, 59, 59, 999));
+
+        const [dataDocs, savedDocs] = await Promise.all([
+            Data.find(
+                { createdAt: { $gte: startDate, $lte: endDate } },
+                'createdAt sectionMain dayTime dataList'
+            ).lean(),
+            DataVerification.find({ year, month }).lean()
+        ]);
+
+        const dataCountsByDay = {};
+        const docsByDay = {};
+        for (const doc of dataDocs) {
+            if (!doc?.createdAt) continue;
+            const sec = normalizeVerifySection(doc.sectionMain);
+            const shift = normalizeVerifyShift(doc.dayTime) || 'Day';
+            if (!sec) continue;
+            const listLen = Array.isArray(doc.dataList) ? doc.dataList.length : 0;
+            if (listLen <= 0) continue;
+
+            const dKey = new Date(doc.createdAt).toISOString().slice(0, 10);
+            if (!dataCountsByDay[dKey]) dataCountsByDay[dKey] = {};
+            if (!dataCountsByDay[dKey][sec]) dataCountsByDay[dKey][sec] = {};
+            dataCountsByDay[dKey][sec][shift] = Math.max(dataCountsByDay[dKey][sec][shift] || 0, listLen);
+            if (!docsByDay[dKey]) docsByDay[dKey] = [];
+            docsByDay[dKey].push(doc);
+        }
+
+        const savedByKey = {};
+        for (const sd of savedDocs) {
+            if (sd?.dateKey) savedByKey[sd.dateKey] = sd;
+        }
+
+        const todayKey = getTodayIstKey();
+        const days = [];
+        for (let day = 1; day <= daysInMonth; day++) {
+            const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+            days.push(
+                buildDayVerificationPayload({
+                    dateKey,
+                    year,
+                    month,
+                    day,
+                    todayKey,
+                    savedDoc: savedByKey[dateKey] || null,
+                    dataCountsForDay: dataCountsByDay[dateKey] || null,
+                    previewRows: buildDayPreviewRows(docsByDay[dateKey] || [])
+                })
+            );
+        }
+
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        return res.status(200).json({
+            success: true,
+            year,
+            month,
+            daysInMonth,
+            todayKey,
+            data: days
+        });
+    } catch (error) {
+        console.error('getMonthlyVerification error:', error);
+        return res.status(500).json({
+            success: false,
+            message: error.message || 'Failed to load verification data'
+        });
+    }
+};
+
+exports.updateDataVerification = async (req, res) => {
+    try {
+        const dateKey = String(req.params.dateKey || '').trim();
+        const match = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!match) {
+            return res.status(400).json({
+                success: false,
+                message: 'dateKey must be in YYYY-MM-DD format'
+            });
+        }
+
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        const { section, shift, status, remarks, markDayHoliday, markShiftHoliday } = req.body || {};
+
+        const updateSet = {
+            year,
+            month,
+            day,
+            updatedBy: req.user?.username || req.user?.email || ''
+        };
+
+        if (markShiftHoliday && typeof markShiftHoliday === 'object') {
+            const normShift = normalizeVerifyShift(markShiftHoliday.shift);
+            if (!normShift) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Valid shift (Day/Night) is required for markShiftHoliday'
+                });
+            }
+            const isHol = Boolean(markShiftHoliday.value);
+            for (const sec of VERIFY_SECTIONS) {
+                updateSet[`${sec}.${normShift}`] = isHol ? 'holiday' : null;
+            }
+        } else if (typeof markDayHoliday === 'boolean') {
+            for (const sec of VERIFY_SECTIONS) {
+                for (const sh of VERIFY_SHIFTS) {
+                    updateSet[`${sec}.${sh}`] = markDayHoliday ? 'holiday' : null;
+                }
+            }
+        } else if (section !== undefined || shift !== undefined || status !== undefined) {
+            const normSec = normalizeVerifySection(section);
+            const normShift = normalizeVerifyShift(shift);
+            if (!normSec || !normShift) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Valid section (Filling/Kitchen) and shift (Day/Night) are required'
+                });
+            }
+            if (status !== null && status !== '' && !VALID_VERIFY_STATUSES.has(status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid status value'
+                });
+            }
+            updateSet[`${normSec}.${normShift}`] = status === '' ? null : status;
+        }
+
+        if (remarks !== undefined) {
+            updateSet.remarks = String(remarks || '').trim();
+        }
+
+        const savedDoc = await DataVerification.findOneAndUpdate(
+            { dateKey },
+            {
+                $set: updateSet,
+                $setOnInsert: { dateKey }
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: false }
+        ).lean();
+
+        const dayStart = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+        const dayEnd = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+        const dayDocs = await Data.find(
+            { createdAt: { $gte: dayStart, $lte: dayEnd } },
+            'sectionMain dayTime dataList'
+        ).lean();
+
+        const dataCountsForDay = {};
+        for (const doc of dayDocs) {
+            const sec = normalizeVerifySection(doc.sectionMain);
+            const sh = normalizeVerifyShift(doc.dayTime) || 'Day';
+            if (!sec) continue;
+            const listLen = Array.isArray(doc.dataList) ? doc.dataList.length : 0;
+            if (listLen <= 0) continue;
+            if (!dataCountsForDay[sec]) dataCountsForDay[sec] = {};
+            dataCountsForDay[sec][sh] = Math.max(dataCountsForDay[sec][sh] || 0, listLen);
+        }
+
+        const payload = buildDayVerificationPayload({
+            dateKey,
+            year,
+            month,
+            day,
+            todayKey: getTodayIstKey(),
+            savedDoc,
+            dataCountsForDay,
+            previewRows: buildDayPreviewRows(dayDocs)
+        });
+
+        return res.status(200).json({
+            success: true,
+            data: payload
+        });
+    } catch (error) {
+        console.error('updateDataVerification error:', error);
+        return res.status(500).json({
+            success: false,
+            message: error.message || 'Failed to update verification status'
         });
     }
 };
