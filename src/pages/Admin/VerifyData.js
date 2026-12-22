@@ -127,7 +127,7 @@ const VerifyData = () => {
   const [popoverPos, setPopoverPos] = useState({ top: 0, left: 0 });
   const popoverRef = useRef(null);
 
-  // Row hover preview popover state
+  // Date click preview popover state
   const [hoveredRow, setHoveredRow] = useState(null); // { row, anchorTop, top, left, width, maxHeight }
   const hoverPopoverRef = useRef(null);
 
@@ -245,12 +245,34 @@ const VerifyData = () => {
   }, [activeCell]);
 
   useEffect(() => {
-    const clearHover = () => setHoveredRow(null);
-    window.addEventListener('scroll', clearHover, true);
-    return () => window.removeEventListener('scroll', clearHover, true);
-  }, []);
+    if (!hoveredRow) return;
+    const handleOutside = (e) => {
+      if (hoverPopoverRef.current && hoverPopoverRef.current.contains(e.target)) return;
+      if (e.target instanceof Element && e.target.closest('[data-date-preview-cell]')) return;
+      setHoveredRow(null);
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setHoveredRow(null);
+    };
+    const handleScroll = (e) => {
+      if (hoverPopoverRef.current && e?.target && hoverPopoverRef.current.contains(e.target)) return;
+      setHoveredRow(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', handleScroll);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', handleScroll);
+    };
+  }, [hoveredRow]);
 
-  // Measure actual rendered height of hover popover and clamp strictly inside viewport
+  // Measure actual rendered height of preview popover and clamp strictly inside viewport
   useLayoutEffect(() => {
     if (!hoveredRow || !hoverPopoverRef.current) return;
     const el = hoverPopoverRef.current;
@@ -421,8 +443,12 @@ const VerifyData = () => {
     persistRemarkNow(dateKey, nextVal);
   };
 
-  const handleRowMouseEnter = (e, row) => {
-    if (activeCell) return;
+  const handleDateCellClick = (e, row) => {
+    setActiveCell(null);
+    if (hoveredRow?.row?.dateKey === row.dateKey) {
+      setHoveredRow(null);
+      return;
+    }
     const previewList = Array.isArray(row.previewRows) ? row.previewRows : [];
     if (previewList.length === 0) {
       setHoveredRow(null);
@@ -617,12 +643,16 @@ const VerifyData = () => {
                                 : 'hover:bg-white/[0.03]'
                             }`}
                           >
-                            {/* Date Cell (hover trigger for production summary popover) */}
+                            {/* Date Cell (click trigger for production summary popover) */}
                             <td
-                              onMouseEnter={(e) => handleRowMouseEnter(e, row)}
-                              onMouseLeave={() => setHoveredRow(null)}
-                              className={`sticky left-0 z-10 px-4 py-2.5 border-r border-white/10 ${
-                                isToday ? 'bg-[#17140b]' : 'bg-[#0d0d0d]'
+                              data-date-preview-cell={row.dateKey}
+                              onClick={(e) => handleDateCellClick(e, row)}
+                              className={`sticky left-0 z-10 px-4 py-2.5 border-r border-white/10 select-none ${
+                                hoveredRow?.row?.dateKey === row.dateKey
+                                  ? 'bg-primary/15 ring-1 ring-inset ring-primary/50'
+                                  : isToday
+                                  ? 'bg-[#17140b]'
+                                  : 'bg-[#0d0d0d]'
                               } ${row.previewRows?.length ? 'cursor-pointer hover:bg-white/[0.06]' : ''}`}
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -742,7 +772,7 @@ const VerifyData = () => {
         </div>
       </div>
 
-      {/* Portaled Row Hover Production & Variance Summary Popover */}
+      {/* Portaled Date Click Production & Variance Summary Popover */}
       {hoveredRow &&
         !activeCell &&
         typeof document !== 'undefined' &&
@@ -755,7 +785,7 @@ const VerifyData = () => {
               width: `${hoveredRow.width}px`,
               maxHeight: `${hoveredRow.maxHeight}px`
             }}
-            className="fixed z-[9980] pointer-events-none flex flex-col bg-[#101014]/98 border border-white/15 rounded-2xl shadow-2xl backdrop-blur-xl overflow-hidden text-white"
+            className="fixed z-[9980] flex flex-col bg-[#101014]/98 border border-white/15 rounded-2xl shadow-2xl backdrop-blur-xl overflow-hidden text-white"
           >
             <div className="px-4 py-2.5 bg-[#18181f] border-b border-white/10 flex items-center justify-between shrink-0">
               <span className="text-xs font-bold text-primary font-mono">
