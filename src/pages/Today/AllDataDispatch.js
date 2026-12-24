@@ -55,7 +55,7 @@ const AllDataDispatch = () => {
   // Batch suggestions dropdown state
   const [batchSugOpen, setBatchSugOpen] = useState(false);
   const [batchHighlightIdx, setBatchHighlightIdx] = useState(0);
-  const [batchMenuPos, setBatchMenuPos] = useState({ top: 0, left: 0, width: 320 });
+  const [batchMenuPos, setBatchMenuPos] = useState({ top: 0, bottom: undefined, left: 0, width: 320, maxHeight: 240 });
   const batchInputRef = useRef(null);
   const batchMenuRef = useRef(null);
 
@@ -199,10 +199,18 @@ const AllDataDispatch = () => {
     if (!batchInputRef.current) return;
     const rect = batchInputRef.current.getBoundingClientRect();
     const menuWidth = Math.min(360, Math.max(260, window.innerWidth - 24));
-    const left = Math.min(rect.left, window.innerWidth - menuWidth - 12);
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12));
     const spaceBelow = window.innerHeight - rect.bottom;
-    const top = spaceBelow < 240 ? Math.max(12, rect.top - 246) : rect.bottom + 4;
-    setBatchMenuPos({ top, left: Math.max(12, left), width: menuWidth });
+    const spaceAbove = rect.top;
+    const openAbove = spaceBelow < 240 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(120, Math.min(240, (openAbove ? spaceAbove : spaceBelow) - 16));
+    setBatchMenuPos({
+      top: openAbove ? undefined : rect.bottom + 4,
+      bottom: openAbove ? window.innerHeight - rect.top + 4 : undefined,
+      left,
+      width: menuWidth,
+      maxHeight
+    });
   };
 
   useEffect(() => {
@@ -813,11 +821,13 @@ const AllDataDispatch = () => {
           <div
             ref={batchMenuRef}
             style={{
-              top: `${batchMenuPos.top}px`,
+              ...(batchMenuPos.top !== undefined ? { top: `${batchMenuPos.top}px` } : {}),
+              ...(batchMenuPos.bottom !== undefined ? { bottom: `${batchMenuPos.bottom}px` } : {}),
               left: `${batchMenuPos.left}px`,
-              width: `${batchMenuPos.width}px`
+              width: `${batchMenuPos.width}px`,
+              maxHeight: `${batchMenuPos.maxHeight}px`
             }}
-            className="fixed z-[9990] max-h-60 overflow-y-auto bg-[#121216] border border-white/15 rounded-xl shadow-2xl divide-y divide-white/5 text-white"
+            className="fixed z-[9990] overflow-y-auto bg-[#121216] border border-white/15 rounded-xl shadow-2xl divide-y divide-white/5 text-white"
           >
             {combinedBatchSuggestions.length > 0 ? (
               combinedBatchSuggestions.map((sug, idx) => (

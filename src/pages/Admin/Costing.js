@@ -6,6 +6,7 @@ import {
   PopoverTrigger,
 } from "../../components/Popover";
 import { Button } from "../../components/Buttons";
+import SearchSelect from "../../components/SearchSelect";
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { useSelector } from 'react-redux';
 import { DATA_URL } from '../../redux/Utils/constants';
@@ -222,8 +223,6 @@ const Costing = () => {
   const [loading, setLoading] = useState(1);
   const [error, setError] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
-  const [buyerOpen, setBuyerOpen] = useState(false);
-  const [productOpen, setProductOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [buyerFilter, setBuyerFilter] = useState(ALL);
   const [productFilter, setProductFilter] = useState(ALL);
@@ -368,77 +367,28 @@ const Costing = () => {
                 </PopoverContent>
               </Popover>
 
-              <Popover open={buyerOpen} onOpenChange={setBuyerOpen}>
-                <PopoverTrigger asChild>
-                  <Button variant="outline" className={filterBtnClass}>
-                    👤 {buyerFilter === ALL ? "Buyer: All" : buyerFilter}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className={`${filterMenuClass} max-h-72 overflow-auto`}>
-                  <div className="grid grid-cols-1 gap-1">
-                    <Button
-                      variant="ghost"
-                      className="text-xs justify-start hover:bg-white/10"
-                      onClick={() => {
-                        setBuyerOpen(false);
-                        setBuyerFilter(ALL);
-                        setProductFilter(ALL);
-                      }}
-                    >
-                      All Buyers
-                    </Button>
-                    {buyerOptions.map((buyer) => (
-                      <Button
-                        key={buyer}
-                        variant="ghost"
-                        className="text-xs justify-start hover:bg-white/10 hover:text-primary"
-                        onClick={() => {
-                          setBuyerOpen(false);
-                          setBuyerFilter(buyer);
-                          setProductFilter(ALL);
-                        }}
-                      >
-                        {buyer}
-                      </Button>
-                    ))}
-                  </div>
-                </PopoverContent>
-              </Popover>
+              <SearchSelect
+                value={buyerFilter === ALL ? '' : buyerFilter}
+                options={buyerOptions}
+                allOptionLabel="All Buyers"
+                placeholder="Buyer: All"
+                onChange={(opt) => {
+                  setBuyerFilter(opt ? opt.label : ALL);
+                  setProductFilter(ALL);
+                }}
+                className="w-44"
+                inputClassName="py-2 rounded-xl"
+              />
 
-              <Popover open={productOpen} onOpenChange={setProductOpen}>
-                <PopoverTrigger asChild>
-                  <Button variant="outline" className={filterBtnClass}>
-                    📦 {productFilter === ALL ? "Product: All" : productFilter}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className={`${filterMenuClass} max-h-72 overflow-auto`}>
-                  <div className="grid grid-cols-1 gap-1">
-                    <Button
-                      variant="ghost"
-                      className="text-xs justify-start hover:bg-white/10"
-                      onClick={() => {
-                        setProductOpen(false);
-                        setProductFilter(ALL);
-                      }}
-                    >
-                      All Products
-                    </Button>
-                    {productOptions.map((product) => (
-                      <Button
-                        key={product}
-                        variant="ghost"
-                        className="text-xs justify-start hover:bg-white/10 hover:text-primary"
-                        onClick={() => {
-                          setProductOpen(false);
-                          setProductFilter(product);
-                        }}
-                      >
-                        {product}
-                      </Button>
-                    ))}
-                  </div>
-                </PopoverContent>
-              </Popover>
+              <SearchSelect
+                value={productFilter === ALL ? '' : productFilter}
+                options={productOptions}
+                allOptionLabel="All Products"
+                placeholder="Product: All"
+                onChange={(opt) => setProductFilter(opt ? opt.label : ALL)}
+                className="w-52"
+                inputClassName="py-2 rounded-xl"
+              />
 
               <Popover open={shiftOpen} onOpenChange={setShiftOpen}>
                 <PopoverTrigger asChild>

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
+import SearchSelect from '../../components/SearchSelect';
 import {
   ArrowLeft,
   IndianRupee,
@@ -2614,20 +2615,22 @@ const FinancialDashboard = () => {
                                 >
                                   {isEditing ? (
                                     <>
-                                      <select
+                                      <SearchSelect
                                         value={ov.productId}
-                                        onChange={(e) => handleSelectProcOverrideProduct(ov.rowId, e.target.value)}
-                                        className="flex-1 min-w-[180px] h-8 bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
-                                      >
-                                        <option value="">Select Product</option>
-                                        {productCatalog.map((p) => (
-                                          <option key={p._id} value={p._id}>
-                                            {p.buyer ? `${p.buyer} — ` : ''}
-                                            {p.name}
-                                            {p.packSize ? ` (${p.packSize} kg)` : ''}
-                                          </option>
-                                        ))}
-                                      </select>
+                                        options={productCatalog.map((p) => ({
+                                          value: p._id,
+                                          label: p.name,
+                                          sublabel: [p.buyer, p.packSize ? `${p.packSize}kg` : '']
+                                            .filter(Boolean)
+                                            .join(' • ')
+                                        }))}
+                                        onChange={(opt) =>
+                                          handleSelectProcOverrideProduct(ov.rowId, opt ? opt.value : '')
+                                        }
+                                        placeholder="Search product..."
+                                        className="flex-1 min-w-[180px]"
+                                        inputClassName="h-8 rounded-lg border-white/15"
+                                      />
 
                                       <select
                                         value={ov.channel}
@@ -2829,20 +2832,22 @@ const FinancialDashboard = () => {
                                 >
                                   {isEditing ? (
                                     <>
-                                      <select
+                                      <SearchSelect
                                         value={ov.productId}
-                                        onChange={(e) => handleSelectOverrideProduct(ov.rowId, e.target.value)}
-                                        className="flex-1 min-w-[180px] h-8 bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
-                                      >
-                                        <option value="">Select Product</option>
-                                        {productCatalog.map((p) => (
-                                          <option key={p._id} value={p._id}>
-                                            {p.buyer ? `${p.buyer} — ` : ''}
-                                            {p.name}
-                                            {p.packSize ? ` (${p.packSize} kg)` : ''}
-                                          </option>
-                                        ))}
-                                      </select>
+                                        options={productCatalog.map((p) => ({
+                                          value: p._id,
+                                          label: p.name,
+                                          sublabel: [p.buyer, p.packSize ? `${p.packSize}kg` : '']
+                                            .filter(Boolean)
+                                            .join(' • ')
+                                        }))}
+                                        onChange={(opt) =>
+                                          handleSelectOverrideProduct(ov.rowId, opt ? opt.value : '')
+                                        }
+                                        placeholder="Search product..."
+                                        className="flex-1 min-w-[180px]"
+                                        inputClassName="h-8 rounded-lg border-white/15"
+                                      />
 
                                       <input
                                         type="number"

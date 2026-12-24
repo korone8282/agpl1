@@ -6,6 +6,7 @@ import Loader from '../../components/Loader';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
 import { toast } from 'react-toastify';
 import { Input } from "../../components/Input";
+import SearchSelect from "../../components/SearchSelect";
 import { Search, Filter, PackageSearch } from "lucide-react";
 import PageTransition from '../PageTransition';
 
@@ -159,43 +160,49 @@ const Left = () => {
           <div className="flex flex-wrap items-center gap-3 p-4 rounded-2xl bg-[#0d0d0d]/80 border border-white/10 backdrop-blur-xl">
             <div className="flex items-center gap-2">
               <span className="text-xs font-mono text-zinc-400 uppercase">Buyer:</span>
-              <select
-                className="px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
-                onChange={(e) => {
+              <SearchSelect
+                value={info.buyer}
+                options={categories
+                  .slice()
+                  .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+                  .map((val) => ({ value: val.name, label: val.name }))}
+                allOptionLabel="All Buyers"
+                placeholder="All Buyers"
+                onChange={(opt) => {
+                  const bName = opt ? opt.label : "";
                   setInfo((prevData) => ({
                     ...prevData,
-                    buyer: e.target.value,
+                    buyer: bName,
                     product: "",
                   }));
-                  let p = products.filter((item) => (item.buyer || "").trim().toLowerCase() === (e.target.value || "").trim().toLowerCase());
+                  const p = products.filter((item) => (item.buyer || "").trim().toLowerCase() === bName.trim().toLowerCase());
                   setproducts2(p);
                 }}
-              >
-                <option value="">All Buyers</option>
-                {categories.map((val, index) => (
-                  <option key={index} value={val.name}>
-                    {val.name}
-                  </option>
-                ))}
-              </select>
+                className="w-44"
+              />
             </div>
 
             <div className="flex items-center gap-2">
               <span className="text-xs font-mono text-zinc-400 uppercase">Product:</span>
-              <select
-                name="product"
-                className="px-3 py-1.5 bg-black border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-primary"
-                onClick={(e) => inputHandler(e)}
-              >
-                <option value="">All Products</option>
-                {products2
-                  ?.filter((product) => (product.buyer || "").trim().toLowerCase() === (info.buyer || "").trim().toLowerCase())
-                  .map((val, index) => (
-                    <option value={val.name} key={index}>
-                      {val.name}
-                    </option>
-                  ))}
-              </select>
+              <SearchSelect
+                value={info.product}
+                options={(info.buyer
+                  ? products2?.filter((product) => (product.buyer || "").trim().toLowerCase() === (info.buyer || "").trim().toLowerCase())
+                  : products || []
+                )
+                  .slice()
+                  .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+                  .map((val) => ({ value: val.name, label: val.name }))}
+                allOptionLabel="All Products"
+                placeholder="All Products"
+                onChange={(opt) =>
+                  setInfo((prevData) => ({
+                    ...prevData,
+                    product: opt ? opt.label : "",
+                  }))
+                }
+                className="w-52"
+              />
             </div>
 
             <div className="flex items-center gap-2 bg-white/5 border border-white/10 px-3 py-1 rounded-xl">

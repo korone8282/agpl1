@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { EXPORT_URL } from '../../redux/Utils/constants';
 import Loader from '../../components/Loader';
+import SearchSelect from '../../components/SearchSelect';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
 import PageTransition from '../PageTransition';
 import { toast } from 'react-toastify';
@@ -1050,21 +1051,17 @@ const ContainerAnalytics = () => {
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
                   Buyer
                 </label>
-                <select
+                <SearchSelect
                   value={selectedBuyer}
-                  onChange={(e) => {
-                    setSelectedBuyer(e.target.value);
+                  options={buyers}
+                  allOptionLabel="All Buyers"
+                  placeholder="All Buyers"
+                  onChange={(opt) => {
+                    setSelectedBuyer(opt ? opt.label : '');
                     setSelectedProduct('');
                   }}
-                  className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-primary"
-                >
-                  <option value="">All Buyers</option>
-                  {buyers.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
+                  inputClassName="h-[38px] rounded-xl border-white/15"
+                />
               </div>
 
               {/* Product Filter */}
@@ -1072,18 +1069,14 @@ const ContainerAnalytics = () => {
                 <label className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
                   Product
                 </label>
-                <select
+                <SearchSelect
                   value={selectedProduct}
-                  onChange={(e) => setSelectedProduct(e.target.value)}
-                  className="w-full h-[38px] bg-black border border-white/15 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-primary"
-                >
-                  <option value="">All Products</option>
-                  {products.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
+                  options={products}
+                  allOptionLabel="All Products"
+                  placeholder="All Products"
+                  onChange={(opt) => setSelectedProduct(opt ? opt.label : '')}
+                  inputClassName="h-[38px] rounded-xl border-white/15"
+                />
               </div>
             </div>
 

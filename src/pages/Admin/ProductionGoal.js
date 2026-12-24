@@ -1,6 +1,7 @@
 import React from 'react'
 import { useState , useEffect} from 'react';
 import Loader from '../../components/Loader';
+import SearchSelect from '../../components/SearchSelect';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import {toast} from 'react-toastify';
 import { useSelector ,useDispatch } from 'react-redux';
@@ -310,40 +311,53 @@ const inputHandler = async(e) =>{
                     <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
                       Buyer Name
                     </label>
-                    <select
-                      name="buyerName"
-                      className="w-full px-4 py-2.5 bg-black border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:border-primary"
+                    <SearchSelect
                       value={info.buyerName}
-                      onChange={(e) => inputHandler(e)}
-                    >
-                      <option value="">{currentGoal.buyerName || "Select"}</option>
-                      {categories.map((val, index) => (
-                        <option value={val.name} key={index}>
-                          {val.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={categories
+                        .slice()
+                        .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+                        .map((val) => ({ value: val.name, label: val.name }))}
+                      onChange={(opt) =>
+                        setInfo((prev) => ({
+                          ...prev,
+                          buyerName: opt ? opt.label : "",
+                          fname: ""
+                        }))
+                      }
+                      placeholder={currentGoal?.buyerName || "Search buyer..."}
+                      inputClassName="py-2.5 text-sm rounded-xl"
+                    />
                   </div>
 
                   <div>
                     <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
                       Product Name
                     </label>
-                    <select
-                      name="fname"
-                      className="w-full px-4 py-2.5 bg-black border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:border-primary"
+                    <SearchSelect
                       value={info.fname}
-                      onChange={(e) => inputHandler(e)}
-                    >
-                      <option value="">{currentGoal.fname || "Select"}</option>
-                      {products
-                        ?.filter((product) => product.buyer === info.buyerName)
-                        .map((val, index) => (
-                          <option value={val.name} key={index}>
-                            {val.name}
-                          </option>
-                        ))}
-                    </select>
+                      options={(info.buyerName
+                        ? products?.filter((product) => product.buyer === info.buyerName)
+                        : products || []
+                      )
+                        .slice()
+                        .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+                        .map((val) => ({
+                          value: val.name,
+                          label: val.name,
+                          sublabel: !info.buyerName ? val.buyer || "" : "",
+                          raw: val
+                        }))}
+                      onChange={(opt) =>
+                        setInfo((prev) => ({
+                          ...prev,
+                          buyerName:
+                            !prev.buyerName && opt?.raw?.buyer ? opt.raw.buyer : prev.buyerName,
+                          fname: opt ? opt.label : ""
+                        }))
+                      }
+                      placeholder={currentGoal?.fname || "Search product..."}
+                      inputClassName="py-2.5 text-sm rounded-xl"
+                    />
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">

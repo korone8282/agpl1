@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
+import SearchSelect from '../../components/SearchSelect';
 import {
   CalendarDays,
   Plus,
@@ -3032,35 +3033,19 @@ const PurchasePlanner = () => {
                     </div>
 
                     {!isCustomBuyer ? (
-                      <select
-                        required
+                      <SearchSelect
                         value={newBuyerOrder.buyerName}
-                        onChange={(e) => {
-                          if (e.target.value === '__NEW__') {
-                            setIsCustomBuyer(true);
-                            setNewBuyerOrder({
-                              ...newBuyerOrder,
-                              buyerName: '',
-                              items: [{ productName: '', packSize: '', targetPouches: '' }]
-                            });
-                          } else {
-                            setNewBuyerOrder({
-                              ...newBuyerOrder,
-                              buyerName: e.target.value,
-                              items: [{ productName: '', packSize: '', targetPouches: '' }]
-                            });
-                          }
-                        }}
-                        className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                      >
-                        <option value="">-- Select Buyer ({allKnownBuyers.length} available) --</option>
-                        {allKnownBuyers.map((b) => (
-                          <option key={b._id} value={b.name}>
-                            {b.name}
-                          </option>
-                        ))}
-                        <option value="__NEW__">+ Enter New Buyer Name...</option>
-                      </select>
+                        options={allKnownBuyers.map((b) => ({ value: b.name, label: b.name }))}
+                        placeholder="Search buyer..."
+                        onChange={(opt) =>
+                          setNewBuyerOrder({
+                            ...newBuyerOrder,
+                            buyerName: opt ? opt.label : '',
+                            items: [{ productName: '', packSize: '', targetPouches: '' }]
+                          })
+                        }
+                        inputClassName="py-2 text-sm rounded-xl"
+                      />
                     ) : (
                       <input
                         type="text"
@@ -3122,26 +3107,20 @@ const PurchasePlanner = () => {
                       return (
                         <div key={idx} className="flex items-center gap-2">
                           <div className="flex-1">
-                            <select
-                              required
+                            <SearchSelect
                               disabled={!newBuyerOrder.buyerName.trim()}
                               value={item.productName}
-                              onChange={(e) => handleBuyerOrderItemChange(idx, 'productName', e.target.value)}
-                              className="w-full bg-gray-950 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-primary disabled:opacity-50"
-                            >
-                              <option value="">
-                                {!newBuyerOrder.buyerName.trim()
-                                  ? '-- Select Buyer First --'
-                                  : buyerRecipes.length === 0
-                                  ? `-- No Recipes Found for ${newBuyerOrder.buyerName.trim()} --`
-                                  : '-- Choose Recipe / Product --'}
-                              </option>
-                              {buyerRecipes.map((r) => (
-                                <option key={r._id} value={r.productName}>
-                                  {r.productName}
-                                </option>
-                              ))}
-                            </select>
+                              options={buyerRecipes.map((r) => ({ value: r.productName, label: r.productName }))}
+                              placeholder={
+                                !newBuyerOrder.buyerName.trim()
+                                  ? 'Select buyer first'
+                                  : 'Search product...'
+                              }
+                              onChange={(opt) =>
+                                handleBuyerOrderItemChange(idx, 'productName', opt ? opt.label : '')
+                              }
+                              inputClassName="bg-gray-950 border-white/15 rounded-lg"
+                            />
                           </div>
                           {hasPackSizes ? (
                             <div className="w-28">
@@ -3260,31 +3239,19 @@ const PurchasePlanner = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-gray-300 mb-1">Buyer Name *</label>
-                    <select
-                      required
+                    <SearchSelect
                       value={editBuyerOrderData.buyerName}
-                      onChange={(e) =>
+                      options={allKnownBuyers.map((b) => ({ value: b.name, label: b.name }))}
+                      placeholder="Search buyer..."
+                      onChange={(opt) =>
                         setEditBuyerOrderData({
                           ...editBuyerOrderData,
-                          buyerName: e.target.value,
+                          buyerName: opt ? opt.label : '',
                           items: [{ productName: '', packSize: '', targetPouches: '' }]
                         })
                       }
-                      className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                    >
-                      <option value="">-- Select Buyer --</option>
-                      {allKnownBuyers.map((b) => (
-                        <option key={b._id} value={b.name}>
-                          {b.name}
-                        </option>
-                      ))}
-                      {editBuyerOrderData.buyerName &&
-                        !allKnownBuyers.some(
-                          (b) => b.name.toLowerCase() === editBuyerOrderData.buyerName.trim().toLowerCase()
-                        ) && (
-                          <option value={editBuyerOrderData.buyerName}>{editBuyerOrderData.buyerName}</option>
-                        )}
-                    </select>
+                      inputClassName="py-2 text-sm rounded-xl"
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-gray-300 mb-1">Target Delivery Date</label>
@@ -3329,30 +3296,20 @@ const PurchasePlanner = () => {
                       return (
                         <div key={idx} className="flex items-center gap-2">
                           <div className="flex-1">
-                            <select
-                              required
+                            <SearchSelect
                               disabled={!editBuyerOrderData.buyerName.trim()}
                               value={item.productName}
-                              onChange={(e) => handleEditBuyerOrderItemChange(idx, 'productName', e.target.value)}
-                              className="w-full bg-gray-950 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-primary disabled:opacity-50"
-                            >
-                              <option value="">
-                                {!editBuyerOrderData.buyerName.trim()
-                                  ? '-- Select Buyer First --'
-                                  : buyerRecipes.length === 0
-                                  ? `-- No Recipes Found for ${editBuyerOrderData.buyerName.trim()} --`
-                                  : '-- Choose Recipe / Product --'}
-                              </option>
-                              {buyerRecipes.map((r) => (
-                                <option key={r._id} value={r.productName}>
-                                  {r.productName}
-                                </option>
-                              ))}
-                              {item.productName &&
-                                !buyerRecipes.some((r) => r.productName === item.productName) && (
-                                  <option value={item.productName}>{item.productName}</option>
-                                )}
-                            </select>
+                              options={buyerRecipes.map((r) => ({ value: r.productName, label: r.productName }))}
+                              placeholder={
+                                !editBuyerOrderData.buyerName.trim()
+                                  ? 'Select buyer first'
+                                  : 'Search product...'
+                              }
+                              onChange={(opt) =>
+                                handleEditBuyerOrderItemChange(idx, 'productName', opt ? opt.label : '')
+                              }
+                              inputClassName="bg-gray-950 border-white/15 rounded-lg"
+                            />
                           </div>
                           {hasPackSizes ? (
                             <div className="w-28">
@@ -3477,49 +3434,56 @@ const PurchasePlanner = () => {
                 <div>
                   <label className="block text-xs font-medium text-gray-300 mb-1">Select Product *</label>
                   {activeBuyerOrder && activeBuyerOrder.items && activeBuyerOrder.items.length > 0 ? (
-                    <select
-                      required
+                    <SearchSelect
                       value={newOrder.productName}
-                      onChange={(e) => {
-                        const selectedItem = activeBuyerOrder.items.find((it) => it.productName === e.target.value);
+                      options={activeBuyerOrder.items.map((it) => ({
+                        value: it.productName,
+                        label: it.productName,
+                        sublabel: `${it.packSize ? (it.packSize >= 1 ? `${it.packSize}kg` : `${Math.round(it.packSize * 1000)}g`) : ''}${it.targetPouches ? ` • ${Number(it.targetPouches).toLocaleString()}p` : ''}`,
+                        raw: it
+                      }))}
+                      placeholder="Search product..."
+                      onChange={(opt) => {
+                        const selectedItem = opt?.raw;
                         if (selectedItem) {
                           setNewOrder({
                             ...newOrder,
                             productName: selectedItem.productName,
                             packSize: selectedItem.packSize || '',
-                            targetPouches: selectedItem.targetPouches ? String(selectedItem.targetPouches) : newOrder.targetPouches
+                            targetPouches: selectedItem.targetPouches
+                              ? String(selectedItem.targetPouches)
+                              : newOrder.targetPouches
                           });
                         } else {
-                          setNewOrder({ ...newOrder, productName: e.target.value, packSize: '' });
+                          setNewOrder({ ...newOrder, productName: '', packSize: '' });
                         }
                       }}
-                      className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                    >
-                      <option value="">-- Choose Product from Order --</option>
-                      {activeBuyerOrder.items.map((it, idx) => (
-                        <option key={idx} value={it.productName}>
-                          {it.productName} {it.packSize ? `(${it.packSize >= 1 ? `${it.packSize}kg` : `${Math.round(it.packSize * 1000)}g`})` : ''} — {Number(it.targetPouches || 0).toLocaleString()} pouches
-                        </option>
-                      ))}
-                    </select>
+                      inputClassName="py-2 text-sm rounded-xl"
+                    />
                   ) : (
-                    <select
-                      required
+                    <SearchSelect
                       value={newOrder.productName}
-                      onChange={(e) => {
-                        const r = recipes.find((rc) => rc.productName === e.target.value);
+                      options={recipes.map((r) => ({
+                        value: r.productName,
+                        label: r.productName,
+                        sublabel:
+                          r.batchCookedWeightKg > 0
+                            ? `${r.batchCookedWeightKg}kg`
+                            : `${r.nominalBatchYieldPouches}p/batch`,
+                        raw: r
+                      }))}
+                      placeholder="Search product..."
+                      onChange={(opt) => {
+                        const r = opt?.raw;
                         const defPackSize = r && r.packSizes && r.packSizes.length > 0 ? r.packSizes[0] : '';
-                        setNewOrder({ ...newOrder, productName: e.target.value, packSize: defPackSize });
+                        setNewOrder({
+                          ...newOrder,
+                          productName: opt ? opt.label : '',
+                          packSize: defPackSize
+                        });
                       }}
-                      className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                    >
-                      <option value="">-- Choose Product --</option>
-                      {recipes.map((r) => (
-                        <option key={r._id} value={r.productName}>
-                          {r.productName} {r.batchCookedWeightKg > 0 ? `(Cooked: ${r.batchCookedWeightKg}kg)` : `(Yield: ${r.nominalBatchYieldPouches} pouches/batch)`}
-                        </option>
-                      ))}
-                    </select>
+                      inputClassName="py-2 text-sm rounded-xl"
+                    />
                   )}
                 </div>
 
@@ -3680,23 +3644,29 @@ const PurchasePlanner = () => {
               <form onSubmit={handleUpdateOrder} className="space-y-4">
                 <div>
                   <label className="block text-xs font-medium text-gray-300 mb-1">Select Product *</label>
-                  <select
-                    required
+                  <SearchSelect
                     value={editFormData.productName}
-                    onChange={(e) => {
-                      const r = recipes.find((rc) => rc.productName === e.target.value);
+                    options={recipes.map((r) => ({
+                      value: r.productName,
+                      label: r.productName,
+                      sublabel:
+                        r.batchCookedWeightKg > 0
+                          ? `${r.batchCookedWeightKg}kg`
+                          : `${r.nominalBatchYieldPouches}p/batch`,
+                      raw: r
+                    }))}
+                    placeholder="Search product..."
+                    onChange={(opt) => {
+                      const r = opt?.raw;
                       const defPackSize = r && r.packSizes && r.packSizes.length > 0 ? r.packSizes[0] : '';
-                      setEditFormData({ ...editFormData, productName: e.target.value, packSize: defPackSize });
+                      setEditFormData({
+                        ...editFormData,
+                        productName: opt ? opt.label : '',
+                        packSize: defPackSize
+                      });
                     }}
-                    className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                  >
-                    <option value="">-- Choose Product --</option>
-                    {recipes.map((r) => (
-                      <option key={r._id} value={r.productName}>
-                        {r.productName} {r.batchCookedWeightKg > 0 ? `(Cooked: ${r.batchCookedWeightKg}kg)` : `(Yield: ${r.nominalBatchYieldPouches} pouches/batch)`}
-                      </option>
-                    ))}
-                  </select>
+                    inputClassName="py-2 text-sm rounded-xl"
+                  />
                 </div>
 
                 {editRecipeObj && editRecipeObj.packSizes && editRecipeObj.packSizes.length > 0 && (

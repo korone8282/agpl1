@@ -4,6 +4,7 @@ import { apiConnector } from '../../redux/Utils/apiConnector';
 import { useSelector } from 'react-redux';
 import { CATEGORIES_URL, DATA_URL, PRODUCT_URL } from '../../redux/Utils/constants';
 import { Input } from "../../components/Input";
+import SearchSelect from "../../components/SearchSelect";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/Table';
 import { Layers, Search } from "lucide-react";
 import PageTransition from '../PageTransition';
@@ -103,24 +104,24 @@ const BuyerProducts = () => {
 
             {/* Filter Bar */}
             <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-              <div className="flex items-center gap-2 bg-white/5 border border-white/10 px-3 py-1.5 rounded-xl w-full sm:w-auto">
+              <div className="flex items-center gap-2 w-full sm:w-auto">
                 <span className="text-xs text-zinc-400 font-mono uppercase shrink-0">Buyer:</span>
-                <select
-                  name="buyer"
-                  className="bg-transparent text-white text-xs font-medium focus:outline-none cursor-pointer flex-1 sm:flex-initial min-w-0"
-                  onChange={(e) => inputHandler(e)}
+                <SearchSelect
                   value={info.buyer}
-                >
-                  <option value="" className="bg-zinc-900 text-zinc-400">Select Buyer</option>
-                  {categories
+                  options={categories
                     .slice()
                     .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                    .map((val, index) => (
-                    <option className="bg-zinc-900 text-white" value={val.name} key={index}>
-                      {val.name}
-                    </option>
-                  ))}
-                </select>
+                    .map((val) => ({ value: val.name, label: val.name }))}
+                  onChange={(opt) =>
+                    setInfo((prevData) => ({
+                      ...prevData,
+                      buyer: opt ? opt.label : ""
+                    }))
+                  }
+                  placeholder="Search buyer..."
+                  className="flex-1 sm:w-48"
+                  inputClassName="py-2 rounded-xl"
+                />
               </div>
 
               <div className="flex flex-1 sm:flex-initial items-center gap-2 bg-white/5 border border-white/10 px-3 py-1.5 rounded-xl min-w-[140px]">

@@ -13,6 +13,7 @@ import {
 } from "../../components/Popover";
 import { Button } from "../../components/Buttons";
 import { Input } from "../../components/Input";
+import SearchSelect from "../../components/SearchSelect";
 import PageTransition from '../PageTransition';
 
 const currentMonth = new Date().getMonth() + 1;
@@ -367,22 +368,22 @@ const months = [{month:"January"},
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2">
                 <label className="text-xs font-mono uppercase text-zinc-400">Buyer:</label>
-                <select
-                  name="buyer"
-                  className="px-4 py-2 bg-black border border-white/10 rounded-xl text-white text-xs font-semibold focus:outline-none focus:border-primary transition-all"
-                  onChange={(e) => inputHandler(e)}
+                <SearchSelect
                   value={info.buyer}
-                >
-                  <option value="">Select Buyer</option>
-                  {categories
+                  options={categories
                     .slice()
                     .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                    .map((val, index) => (
-                      <option key={index} value={val.name}>
-                        {val.name}
-                      </option>
-                    ))}
-                </select>
+                    .map((val) => ({ value: val.name, label: val.name }))}
+                  onChange={(opt) =>
+                    setInfo((prevData) => ({
+                      ...prevData,
+                      buyer: opt ? opt.label : ""
+                    }))
+                  }
+                  placeholder="Search buyer..."
+                  className="w-48 sm:w-56"
+                  inputClassName="py-2 rounded-xl"
+                />
               </div>
 
               <Popover open={isOpen} onOpenChange={setIsOpen}>

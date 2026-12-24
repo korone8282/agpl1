@@ -1,6 +1,6 @@
-import { Button } from "../../components/Buttons";
 import { Input } from "../../components/Input";
-import { Search, Filter } from "lucide-react";
+import SearchSelect from "../../components/SearchSelect";
+import { Search } from "lucide-react";
 import React, { useEffect, useState, useMemo } from 'react';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { useSelector } from 'react-redux';
@@ -20,7 +20,6 @@ const Index = () => {
   const [allProducts, setAllProducts] = useState([]);
   const [selectedBuyer, setSelectedBuyer] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [openBox, setopenBox] = useState(false);
   const [categories, setcategories] = useState([]);
   const [info, setInfo] = useState({
     start: "",
@@ -242,49 +241,28 @@ const Index = () => {
                         {filteredProducts?.length || 0}
                       </span>
                     </h2>
-                    <Button
-                      variant="outline"
-                      className="border border-white/10 bg-white/5 hover:bg-white/10 text-zinc-300 text-xs px-3 py-1.5 rounded-xl h-8"
-                      onClick={() => setopenBox(!openBox)}
-                    >
-                      <Filter className="w-3.5 h-3.5 mr-1.5" />
-                      {selectedBuyer ? selectedBuyer : "Buyer Filter"}
-                    </Button>
-                  </div>
-
-                  {/* Filter Dropdown Popup */}
-                  {openBox && (
-                    <div className="absolute right-5 top-16 z-30 bg-[#141414] border border-white/15 rounded-xl p-2 shadow-2xl max-h-60 overflow-y-auto w-48 text-xs">
-                      <div
-                        className="p-2 hover:bg-white/10 rounded-lg cursor-pointer text-zinc-300 hover:text-white"
-                        onClick={() => {
-                          setSelectedBuyer("");
-                          setopenBox(false);
-                        }}
-                      >
-                        All Buyers
-                      </div>
-                      {categories
+                    <SearchSelect
+                      value={selectedBuyer}
+                      options={categories
                         .slice()
                         .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                        .map((val, ind) => (
-                          <div
-                            className="p-2 hover:bg-primary hover:text-black rounded-lg cursor-pointer text-zinc-300 transition-colors"
-                            key={ind}
-                            onClick={() => {
-                              setSelectedBuyer(val.name);
-                              setInfo((prevData) => ({
-                                ...prevData,
-                                product: { name: "ALL", buyer: val.name }
-                              }));
-                              setopenBox(false);
-                            }}
-                          >
-                            {val.name}
-                          </div>
-                        ))}
-                    </div>
-                  )}
+                        .map((val) => ({ value: val.name, label: val.name }))}
+                      allOptionLabel="All Buyers"
+                      placeholder="All Buyers"
+                      onChange={(opt) => {
+                        const bName = opt ? opt.label : "";
+                        setSelectedBuyer(bName);
+                        if (bName) {
+                          setInfo((prevData) => ({
+                            ...prevData,
+                            product: { name: "ALL", buyer: bName }
+                          }));
+                        }
+                      }}
+                      className="w-44"
+                      inputClassName="h-8 rounded-xl"
+                    />
+                  </div>
 
                   <div className="relative mb-4">
                     <Input

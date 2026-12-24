@@ -2,21 +2,24 @@ import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import ProfileMenu from './ProfileMenu';
-import { Settings, Home, SquareSigma, Bot, CalendarCog, Lock, X, ShieldCheck } from "lucide-react";
+import { Settings, Home, SquareSigma, Bot, CalendarCog, Lock, X, ShieldCheck, ListChecks } from "lucide-react";
 import { format } from "date-fns";
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { Calculator } from './Calculator';
 import { AiAssistant } from './AiAssistant';
+import DailyMeetingDock from './DailyMeetingDock';
 import { BASE_URL, DATA_URL } from '../redux/Utils/constants';
 import { apiConnector } from '../redux/Utils/apiConnector';
 import { setYear } from '../redux/Slices/dateSlice';
 import { toast } from 'react-toastify';
-import { canSwitchYear, getRoleMeta } from '../utils/roles';
+import { canSwitchYear, getRoleMeta, getUserRole } from '../utils/roles';
 
 const Header = () => {
 
   const [showCalculator, setShowCalculator] = useState(0);
   const [showAiAssistant, setShowAiAssistant] = useState(false);
+  const [meetingMode, setMeetingMode] = useState('closed'); // 'closed' | 'prompt' | 'minimized' | 'expanded'
+  const [meetingStatus, setMeetingStatus] = useState({ status: 'in_progress', exists: false });
   const [showYearModal, setShowYearModal] = useState(false);
   const [yearInput, setYearInput] = useState(2026);
   const [yearPassword, setYearPassword] = useState('');
@@ -36,6 +39,7 @@ const Header = () => {
   const activeYear = useSelector(state => state.data?.year) || 2026;
   const isAdmin = canSwitchYear(userinfo);
   const userRoleMeta = getRoleMeta(userinfo);
+  const canRunDailyMeeting = ['Admin', 'Manager'].includes(getUserRole(userinfo));
 
   useEffect(() => {
     let cancelled = false;
@@ -219,6 +223,37 @@ const Header = () => {
                       </span>
                     </div>
 
+                    {canRunDailyMeeting && (
+                      <button
+                        title="Daily Production Meeting"
+                        className={`p-2.5 rounded-xl border transition-all relative group cursor-pointer ${
+                          meetingMode === 'expanded' || meetingMode === 'prompt'
+                            ? "bg-primary text-black border-primary shadow-lg shadow-primary/20"
+                            : "bg-white/5 border-white/10 text-zinc-300 hover:text-white hover:bg-white/10 hover:border-primary/40"
+                        }`}
+                        onClick={() => {
+                          setMeetingMode((curr) => (curr === 'expanded' ? 'closed' : 'expanded'));
+                          setShowAiAssistant(false);
+                          setShowCalculator(0);
+                          setShowYearModal(false);
+                          setProfileOpen(0);
+                        }}
+                      >
+                        <ListChecks
+                          className={`w-5 h-5 ${
+                            meetingMode === 'expanded' || meetingMode === 'prompt'
+                              ? "text-black"
+                              : "text-emerald-400 group-hover:scale-110 transition-transform"
+                          }`}
+                        />
+                        {meetingStatus.status === 'completed' ? (
+                          <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 border border-black" />
+                        ) : meetingStatus.exists ? (
+                          <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 border border-black" />
+                        ) : null}
+                      </button>
+                    )}
+
                     <button
                       title="AI Factory Copilot"
                       className={`p-2.5 rounded-xl border transition-all relative group ${
@@ -337,6 +372,11 @@ const Header = () => {
 
           {showCalculator ? <Calculator /> : null}
           <AiAssistant isOpen={showAiAssistant} onClose={() => setShowAiAssistant(false)} />
+          <DailyMeetingDock
+            mode={meetingMode}
+            setMode={setMeetingMode}
+            onStatusChange={(status, exists) => setMeetingStatus({ status, exists })}
+          />
         </header>
 
         {/* Admin-Only Global Year Switcher Modal (Portaled to document.body for true viewport centering) */}

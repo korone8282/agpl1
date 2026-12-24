@@ -23,6 +23,10 @@ const { createData,
         getRecentFillingBatches,
         getMonthlyVerification,
         updateDataVerification } = require('../controllers/dailyData');
+const {
+        getTodayDailyMeeting,
+        updateDailyMeeting,
+        getDailyMeetingHistory } = require('../controllers/dailyMeetingController');
 
 startDailyDataDedupeScheduler();
 
@@ -37,6 +41,9 @@ router.get("/fg-stock", getFGStock);
 router.get("/recent-filling-batches", getRecentFillingBatches);
 router.get("/verification/:year/:month", getMonthlyVerification);
 router.put("/verification/:dateKey", authorization, authorizeRoles('Admin', 'Manager', 'Executive'), updateDataVerification);
+router.get("/daily-meeting/today", authorization, authorizeRoles('Admin', 'Manager'), getTodayDailyMeeting);
+router.get("/daily-meeting/history", authorization, authorizeRoles('Admin', 'Manager'), getDailyMeetingHistory);
+router.put("/daily-meeting/:dateKey", authorization, authorizeRoles('Admin', 'Manager'), updateDailyMeeting);
 router.get("/pouch-match/suggestions", getPouchMatchBatchSuggestions);
 router.post("/pouch-match", getPouchMatch);
 router.post("/:string/:dayTime",createData);

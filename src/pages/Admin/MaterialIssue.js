@@ -22,6 +22,7 @@ import { useNavigate } from 'react-router-dom';
 import { apiConnector } from '../../redux/Utils/apiConnector';
 import { INVENTORY_MRP_URL } from '../../redux/Utils/constants';
 import Loader from '../../components/Loader';
+import SearchSelect from '../../components/SearchSelect';
 import { toast } from 'react-toastify';
 
 const format3Decimals = (val) => {
@@ -2082,10 +2083,13 @@ const MaterialIssue = ({
                   <Users className="w-3 h-3 text-primary" />
                   Select Buyer
                 </label>
-                <select
+                <SearchSelect
                   value={selectedBuyer}
-                  onChange={(e) => {
-                    setSelectedBuyer(e.target.value);
+                  options={buyers}
+                  allOptionLabel={`All Buyers (${buyers.length})`}
+                  placeholder="All Buyers"
+                  onChange={(opt) => {
+                    setSelectedBuyer(opt ? opt.label : '');
                     setSelectedRecipeId('');
                     setRecipeSearch('');
                     setRecipeDropdownOpen(false);
@@ -2095,15 +2099,8 @@ const MaterialIssue = ({
                     setPouchPackSize('');
                     setTargetPouches('');
                   }}
-                  className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-primary"
-                >
-                  <option value="">-- All Buyers ({buyers.length}) --</option>
-                  {buyers.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
+                  inputClassName="py-2 text-sm rounded-xl"
+                />
               </div>
 
               <div ref={recipeComboboxRef} className="relative">

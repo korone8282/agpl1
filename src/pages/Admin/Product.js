@@ -6,6 +6,7 @@ import { toast } from 'react-toastify';
 import Loader from '../../components/Loader';
 import { useSelector } from 'react-redux';
 import { Input } from "../../components/Input";
+import SearchSelect from "../../components/SearchSelect";
 import { Package, Plus, Edit2, Trash2, X, Check } from "lucide-react";
 import PageTransition from '../PageTransition';
 
@@ -139,22 +140,16 @@ const Product = () => {
               <div className="space-y-4">
                 <div>
                   <label className="text-xs font-mono text-zinc-400 block mb-1.5 uppercase">Buyer Account</label>
-                  <select
-                    name="buyerName"
-                    className="w-full px-3.5 py-2.5 bg-black border border-white/15 rounded-xl text-white text-xs focus:outline-none focus:border-primary cursor-pointer"
-                    onChange={(e) => setBuyer(e.target.value)}
+                  <SearchSelect
                     value={buyer}
-                  >
-                    <option value="">Select Buyer</option>
-                    {categories
+                    options={categories
                       .slice()
                       .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                      .map((val, index) => (
-                      <option value={val.name} key={index}>
-                        {val.name}
-                      </option>
-                    ))}
-                  </select>
+                      .map((val) => ({ value: val.name, label: val.name }))}
+                    onChange={(opt) => setBuyer(opt ? opt.label : "")}
+                    placeholder="Search buyer..."
+                    inputClassName="py-2.5 rounded-xl border-white/15"
+                  />
                 </div>
 
                 <div>

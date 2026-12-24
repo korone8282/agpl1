@@ -4,6 +4,7 @@ import { apiConnector } from '../../redux/Utils/apiConnector';
 import { useSelector } from 'react-redux';
 import { EXPORT_URL } from '../../redux/Utils/constants';
 import Loader from '../../components/Loader';
+import SearchSelect from '../../components/SearchSelect';
 import { useNavigate } from 'react-router-dom';
 import { Box, ArrowUpRight, CheckCircle2, Clock, History, X, ChevronDown, ChevronRight, Trash2, Search } from "lucide-react";
 import { toast } from 'react-toastify';
@@ -475,34 +476,26 @@ const ContainerList = () => {
                               ))}
                             </select>
 
-                            <select
+                            <SearchSelect
                               value={historyBuyer}
-                              onChange={(e) => {
-                                setHistoryBuyer(e.target.value);
+                              options={historyBuyers}
+                              allOptionLabel="All Buyers"
+                              placeholder="All Buyers"
+                              onChange={(opt) => {
+                                setHistoryBuyer(opt ? opt.label : '');
                                 setHistoryProduct('');
                               }}
-                              className="w-full h-[34px] bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
-                            >
-                              <option value="">All Buyers</option>
-                              {historyBuyers.map((b) => (
-                                <option key={b} value={b}>
-                                  {b}
-                                </option>
-                              ))}
-                            </select>
+                              inputClassName="h-[34px] rounded-lg border-white/15"
+                            />
 
-                            <select
+                            <SearchSelect
                               value={historyProduct}
-                              onChange={(e) => setHistoryProduct(e.target.value)}
-                              className="w-full h-[34px] bg-black border border-white/15 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-primary"
-                            >
-                              <option value="">All Products</option>
-                              {historyProducts.map((p) => (
-                                <option key={p} value={p}>
-                                  {p}
-                                </option>
-                              ))}
-                            </select>
+                              options={historyProducts}
+                              allOptionLabel="All Products"
+                              placeholder="All Products"
+                              onChange={(opt) => setHistoryProduct(opt ? opt.label : '')}
+                              inputClassName="h-[34px] rounded-lg border-white/15"
+                            />
                           </div>
                         </div>
 
